@@ -59,44 +59,67 @@ function shape(c) {
 }
 
 /* ===================== Windows ===================== */
-function helperClient(script = 'win-helper.ps1') {
-  let helper = null, helperBuf = '', helperQ = [], helperReady = null, helperId = 0;
+// 2026-12-11: every process is tracked on its own record. A helper that is stopped, timed out or never became ready
+// is let go at once and killed, so a late 'exit' of an old process can never drop the new one (no untracked copies).
+// idleMs: the process quits after that long without a request (the next request starts it again).
+function helperClient(script = 'win-helper.ps1', { idleMs = 0, readyMs = 20000, spawn = cp.spawn, isWin = IS_WIN } = {}) {
+  let cur = null, helperId = 0, idleTimer = null;
+  function detach(h, error) {
+    if (cur === h) cur = null;
+    clearTimeout(h.readyTimer); h.readyRes(false);
+    const q = h.q; h.q = [];
+    for (const p of q) { clearTimeout(p.timer); p.res({ ok: false, error }); }
+  }
+  function kill(h, error) { if (!h) return; detach(h, error); try { h.proc.kill(); } catch (e) {} }
   function startHelper() {
-    if (helper) return helperReady;
-    helperBuf = ''; helperQ = [];
-    helper = cp.spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, script)],
-                      { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
-    let readyRes; helperReady = new Promise(r => { readyRes = r; });
-    const t = setTimeout(() => readyRes(false), 20000);
-    helper.stdout.setEncoding('utf8');
-    helper.stdout.on('data', d => {
-      helperBuf += d; let i;
-      while ((i = helperBuf.indexOf('\n')) >= 0) {
-        const line = helperBuf.slice(0, i).trim(); helperBuf = helperBuf.slice(i + 1);
+    if (cur) return cur.ready;
+    const proc = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, script)],
+                       { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const h = { proc, buf: '', q: [] };
+    h.ready = new Promise(r => { h.readyRes = r; });
+    h.readyTimer = setTimeout(() => kill(h, 'helper not ready'), readyMs);   // stuck at start: the next call tries again
+    cur = h;
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', d => {
+      h.buf += d; let i;
+      while ((i = h.buf.indexOf('\n')) >= 0) {
+        const line = h.buf.slice(0, i).trim(); h.buf = h.buf.slice(i + 1);
         if (!line) continue;
         let m; try { m = JSON.parse(line); } catch (e) { continue; }
-        if (m.ready) { clearTimeout(t); readyRes(true); continue; }
-        const p = helperQ.shift(); if (p) { clearTimeout(p.timer); p.res(m); }
+        if (m.ready) { clearTimeout(h.readyTimer); h.readyRes(true); continue; }
+        const p = h.q.shift(); if (p) { clearTimeout(p.timer); p.res(m); }
       }
     });
-    const dead = () => { helper = null; readyRes(false); for (const p of helperQ) { clearTimeout(p.timer); p.res({ ok: false, error: 'helper exited' }); } helperQ = []; };
-    helper.on('exit', dead); helper.on('error', dead);
-    return helperReady;
+    if (proc.stdin) proc.stdin.on('error', () => {});                     // write after exit: reported by 'exit'
+    const dead = () => detach(h, 'helper exited');
+    proc.on('exit', dead); proc.on('error', dead);
+    return h.ready;
+  }
+  function armIdle() {
+    if (!idleMs) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { idleTimer = null; if (cur && cur.q.length) armIdle(); else kill(cur, 'helper idle'); }, idleMs);
+    if (idleTimer.unref) idleTimer.unref();
   }
   async function call(op, args = {}, timeout = 6000) {
-    if (!IS_WIN) return { ok: false, error: 'not windows' };
-    if (!(await startHelper()) || !helper) return { ok: false, error: 'helper not running' };
+    if (!isWin) return { ok: false, error: 'not windows' };
+    armIdle();
+    const ready = await startHelper(), h = cur;
+    if (!ready || !h) return { ok: false, error: 'helper not running' };
     return new Promise(res => {
-      const p = { res, timer: setTimeout(() => { try { helper && helper.kill(); } catch (e) {} res({ ok: false, error: 'timeout' }); }, timeout) };
-      helperQ.push(p);
-      try { helper.stdin.write(JSON.stringify({ id: ++helperId, op, ...args }) + '\n'); } catch (e) { clearTimeout(p.timer); res({ ok: false, error: e.message }); }
+      // replies are matched in order: after a timeout the process is replaced so later replies cannot shift
+      const p = { res, timer: setTimeout(() => { res({ ok: false, error: 'timeout' }); kill(h, 'helper restarted'); }, timeout) };
+      h.q.push(p);
+      try { h.proc.stdin.write(JSON.stringify({ id: ++helperId, op, ...args }) + '\n'); } catch (e) { h.q = h.q.filter(x => x !== p); clearTimeout(p.timer); res({ ok: false, error: e.message }); }
     });
   }
-  function stop() { try { helper && helper.kill(); } catch (e) {} }
-  return { call, stop };
+  function stop() { clearTimeout(idleTimer); idleTimer = null; kill(cur, 'helper stopped'); }
+  return { call, stop, running: () => !!cur };
 }
-const hostHelper = helperClient(), artHelper = helperClient();
-// Thumbnail reads use their own helper so WinRT artwork never holds up the normal poll.
+// Thumbnail reads use their own helper so WinRT artwork never holds up the normal poll. It is asked once per track;
+// a cold start adds ~0.5 s to the cover, so it stays up while music plays (a track is ~3 min) and quits after 10 min
+// without a request (about 110 MB of PowerShell otherwise sitting idle).
+const hostHelper = helperClient(), artHelper = helperClient('win-helper.ps1', { idleMs: 10 * 60e3 });
 const ps = (op, args, timeout) => (op === 'art' ? artHelper : hostHelper).call(op, args, timeout);
 const art = require('./art').create({ run, ps });
 function winClass(app) {

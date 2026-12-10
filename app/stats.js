@@ -361,7 +361,7 @@ function createStats({ fetch, cacheDir, platform = process.platform, arch = proc
       }).catch(() => {});
     }
     if (platform === 'win32') {
-      stream('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'win-stats.ps1')], line => {
+      stream('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'win-stats.ps1'), '-ParentId', String(process.pid)], line => {
         const j = JSON.parse(line);
         if (j && j.nics) { fgPid = Number(j.fg) || 0; fgAt = Date.now(); network(j.nics); } else network(j);   // older helper: counters only
         return true;

@@ -30,26 +30,32 @@ namespace VolkanDeck {
   [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject { }
 
   public static class Audio {
-    static IAudioEndpointVolume Vol() { return Vol(0, 1); }                     // eRender, eMultimedia
-    static IAudioEndpointVolume Vol(int flow, int role) {
-      var en = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
-      IMMDevice dev = null;
-      Marshal.ThrowExceptionForHR(en.GetDefaultAudioEndpoint(flow, role, out dev));
-      IAudioEndpointVolume epv = null;
-      var id = typeof(IAudioEndpointVolume).GUID;
-      Marshal.ThrowExceptionForHR(dev.Activate(ref id, 23, 0, out epv));        // CLSCTX_ALL
-      return epv;
+    // 2026-12-11: the volume is read every poll; the COM objects are released right away instead of waiting for the GC
+    static T With<T>(int flow, int role, Func<IAudioEndpointVolume, T> f) {
+      object en = null; IMMDevice dev = null; IAudioEndpointVolume epv = null;
+      try {
+        en = new MMDeviceEnumeratorComObject();
+        Marshal.ThrowExceptionForHR(((IMMDeviceEnumerator)en).GetDefaultAudioEndpoint(flow, role, out dev));
+        var id = typeof(IAudioEndpointVolume).GUID;
+        Marshal.ThrowExceptionForHR(dev.Activate(ref id, 23, 0, out epv));      // CLSCTX_ALL
+        return f(epv);
+      } finally {
+        if (epv != null) Marshal.ReleaseComObject(epv);
+        if (dev != null) Marshal.ReleaseComObject(dev);
+        if (en != null) Marshal.ReleaseComObject(en);
+      }
     }
-    public static int GetVolume() { float v; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return (int)Math.Round(v * 100); }
-    public static void SetVolume(int pct) { Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, Guid.Empty)); }
-    public static bool GetMute() { bool m; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }
-    public static void SetMute(bool m) { Marshal.ThrowExceptionForHR(Vol().SetMute(m, Guid.Empty)); }
+    static T Out<T>(Func<IAudioEndpointVolume, T> f) { return With(0, 1, f); }  // eRender, eMultimedia
+    public static int GetVolume() { return Out(e => { float v; Marshal.ThrowExceptionForHR(e.GetMasterVolumeLevelScalar(out v)); return (int)Math.Round(v * 100); }); }
+    public static void SetVolume(int pct) { Out(e => { Marshal.ThrowExceptionForHR(e.SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, Guid.Empty)); return 0; }); }
+    public static bool GetMute() { return Out(e => { bool m; Marshal.ThrowExceptionForHR(e.GetMute(out m)); return m; }); }
+    public static void SetMute(bool m) { Out(e => { Marshal.ThrowExceptionForHR(e.SetMute(m, Guid.Empty)); return 0; }); }
     // microphone = default capture device (eCapture); -1 when there is none
-    public static int GetMicMute() { try { bool m; Marshal.ThrowExceptionForHR(Vol(1, 0).GetMute(out m)); return m ? 1 : 0; } catch { return -1; } }
+    public static int GetMicMute() { try { return With(1, 0, e => { bool m; Marshal.ThrowExceptionForHR(e.GetMute(out m)); return m ? 1 : 0; }); } catch { return -1; } }
     // set both the default (eConsole) and the default communications (eCommunications) microphone
     public static int SetMicMute(bool m) {
       int n = 0;
-      foreach (int role in new[] { 0, 2 }) { try { Marshal.ThrowExceptionForHR(Vol(1, role).SetMute(m, Guid.Empty)); n++; } catch { } }
+      foreach (int role in new[] { 0, 2 }) { try { With(1, role, e => { Marshal.ThrowExceptionForHR(e.SetMute(m, Guid.Empty)); return 0; }); n++; } catch { } }
       return n;
     }
   }
@@ -202,9 +208,12 @@ function Get-Art([string]$app, [string]$title, [string]$artist) {
 
 [Console]::Out.WriteLine('{"ready":true,"smtc":' + ($(if ($smtcOk) { 'true' } else { 'false' })) + '}')
 [Console]::Out.Flush()
+$served = 0
 while ($true) {
   $line = [Console]::In.ReadLine()
   if ($null -eq $line) { break }
+  # 2026-12-11: polled every second for hours; WinRT wrappers are freed only by a full collection
+  if ((++$served % 300) -eq 0) { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect() }
   $res = @{ ok = $false }
   try {
     $q = $line | ConvertFrom-Json
