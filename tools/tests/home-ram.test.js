@@ -33,6 +33,10 @@ test('firmware: 2 x 2 narrow cards, watts under CPU / GPU, RAM parsed, animation
   const home = ui.slice(ui.indexOf('static void drawHome()'), ui.indexOf('// Keep periodic eco updates'));
   assert.match(home, /spr\.fillRoundRect\(2, 2, 128, 166, 8, SC_PANEL\);/);
   assert.match(home, /drawAnim\(2, HOME_ANIM_Y, 128, 128, millis\(\)\);/);
+  // 1.22.0: beside the clock the picture is 160 x 160, same place on the device and in the preview
+  assert.match(ui, /homeAnimX\(\) \{ return homeCards\(\) \? 2 : 158; \}/); assert.match(ui, /homeAnimW\(\) \{ return homeCards\(\) \? 128 : 160; \}/);
+  assert.match(read('web/body.html'), /drawAnim\(158,5,160,160,t\)/);
+  assert.match(store, /return w == h && \(w == 128 \|\| w == 160\);/);
   assert.ok(!/quickA|quickB|miniIcon/.test(home), 'the A / B rows are gone');
   assert.match(ui, /if \(w < 120\) \{ drawNarrowCard\(wdg, x, y, w, h\); return; \}/);
   assert.match(ui, /text\(String\(\(int\)roundf\(p\.power\)\) \+ " W", x \+ 8, sy, FB14, SC_TEXT\);/);

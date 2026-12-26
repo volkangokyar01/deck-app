@@ -178,7 +178,7 @@ int main(){
         render = ui[ui.index('static void render(const char*'):ui.index('static void uiBegin()')]
         self.assertIn('ecoActive && ecoAnimFps == 0 && homeFrameShown && !panelOn && homeShown()', render)
         # 1.19.0: the animation sits at homeAnimX / homeAnimY (1.20.0: two layouts); everything around it is kept
-        for rect in ['0, 0, 320, ay', '0, ay, ax, 128', 'ax + 128, ay, 192 - ax, 128', '0, ay + 128, 320, 42 - ay']:
+        for rect in ['0, 0, 320, ay', '0, ay, ax, aw', 'ax + aw, ay, 320 - aw - ax, aw', '0, ay + aw, 320, 170 - aw - ay']:
             self.assertIn(f'pushRegion({rect})', render)
         self.assertIn('else spr.pushSprite(0, 0)', render)
         self.assertIn('homeFrameShown = homeShown();', render)

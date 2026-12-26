@@ -266,7 +266,7 @@ static void handleLine(char* buf, size_t len) {
     animUpLight = !strcmp(doc["slot"] | "dark", "light");   // 1.7.0: separate animation for the light theme
     animW = doc["w"] | 0; animH = doc["h"] | 0; animN = doc["frames"] | 0; animFpsIn = doc["fps"] | 15;
     size_t bytes = doc["bytes"] | 0;
-    if (animW != 128 || animH != 128 || animN < 1 || animN > 60 || bytes != (size_t)animW * animH * 2 * animN) { replyErr(id, "bad_size"); return; }
+    if (!animSizeOk(animW, animH) || animN < 1 || animN > 60 || bytes != (size_t)animW * animH * 2 * animN) { replyErr(id, "bad_size"); return; }
     if (animUp) animUp.close();
     LittleFS.remove("/anim.tmp");
     animUp = LittleFS.open("/anim.tmp", "w");

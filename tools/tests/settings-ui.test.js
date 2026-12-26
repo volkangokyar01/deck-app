@@ -373,6 +373,15 @@ test('light-theme animation: own slot, sent only to firmware 1.7.0+, removable, 
   assert.equal(sent.at(-1).cmd, 'anim_end', toasts.at(-1)); assert.equal(ctx.deviceInfo.animLight, 2);
   sent.length = 0; await ctx.sendAnim(btn, bar, false);
   assert.equal(sent[0].slot, undefined); assert.equal(sent[0].frames, 1);
+  // 1.22.0: 160 px frames go to new firmware as they are; older firmware gets 128 px, frames saved at 128 px stay so
+  vm.runInContext('animFrames=[{img:{data:new Uint8Array(4*160*160),width:160,height:160}}];animSized=(f,n)=>({data:new Uint8Array(4*n*n),width:n,height:n})', ctx);
+  sent.length = 0; await ctx.sendAnim(btn, bar, false);
+  assert.equal(sent[0].w, 128); assert.equal(sent[0].bytes, 128 * 128 * 2); assert.equal(sent.at(-1).cmd, 'anim_end', toasts.at(-1));
+  ctx.deviceInfo.fw = '1.22.0'; sent.length = 0; await ctx.sendAnim(btn, bar, false);
+  assert.equal(sent[0].w, 160); assert.equal(sent[0].h, 160); assert.equal(sent[0].bytes, 160 * 160 * 2); assert.equal(sent.at(-1).cmd, 'anim_end', toasts.at(-1));
+  vm.runInContext('animFrames=[{img:{data:new Uint8Array(4*128*128),width:128,height:128}}]', ctx);
+  sent.length = 0; await ctx.sendAnim(btn, bar, false); assert.equal(sent[0].w, 128);
+  ctx.deviceInfo.fw = '1.7.0';
   // editor: theme tabs; the light tab offers removal and previews the light theme
   ctx.edit = { kind: 'home' }; ctx.renderEditor();
   assert.ok(ids.get('animTab_dark') && ids.get('animTab_light')); assert.equal(ids.get('animClearLight'), undefined);

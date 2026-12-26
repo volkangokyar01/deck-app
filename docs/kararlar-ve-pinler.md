@@ -537,3 +537,9 @@ Uygulama listesine komut dosyası eklenebilir; çalıştırmayı masaüstü uygu
 - Çift ve üç kez basma süresi 0,5 sn (`DBL_MS`, 1.21.1, Sencer; önce 0,28 sn). Çift basmaya iş verilen tuşta tek basış da 0,5 sn bekler.
 - Hiçbir şey çalmıyorken oynat (Sencer): `pages.media.launch` `none` (varsayılan) artık son kullanılan oynatıcıyı, yoksa Spotify'ı (Mac: Apple Music) açar; hiçbir şey açılmasın istenirse `off`. Cihaz `off`u `none` sayar, kararı uygulama verir. Yalnız uygulama değişti.
 - 1.21.2: A / B çift basması basışların yaklaşık yarısında iki tek basış sayılıyordu (1.20.0'dan beri). `now | 1` 1 ms ileri gidince işaretsiz `now - p` taşıyordu. Bekleme başlangıcı `now ? now : 1` yazılır.
+
+## 2026-12-26 — Ana sayfada büyük GIF (firmware 1.22.0, Sencer)
+- Saatli ana sayfada görsel 128×128 yerine 160×160 (x 158, y 5). Pil, bağlantı, Wi-Fi ve mikrofon işaretleri saatin üstüne geçti; 1.22.1'den beri en soldan başlar (Bluetooth, Wi-Fi, kablo, pil, mikrofon; Sencer); B tuşu A'nın hemen sağında. Saat 58'den 50 px'e indi (`fN50`, 58 px'ten alan ortalamasıyla üretildi). Kartlı düzen ve oyun görünümü değişmedi (128×128).
+- Alt satırda yer 152 px: tutup çevirme etiketi ana sayfada yalnız işin adıdır (Ses, Parlaklık, Şarkı).
+- `anim_begin` 160×160 ya da 128×128 kabul eder; dosya başlığındaki boyut kullanılır. Alanla aynı boyda olmayan kare cihazda yumuşatılarak ölçeklenir: eski 128'lik GIF silinmez, büyütülür; net görünmesi için dosya yeniden seçilir. Uygulama 1.22.0'dan eski cihaza 128 gönderir.
+- Bellek: 60 kare 160×160 = 3 MB. İki tema + geçici dosya 9,2 MB, LittleFS 11,9 MB. Ek belleğe sığmazsa kareler flash'tan okunur.

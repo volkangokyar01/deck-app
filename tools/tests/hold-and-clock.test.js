@@ -69,7 +69,7 @@ test('home status row (1.13.1): Bluetooth and Wi-Fi icons differ when connected 
   assert.match(draw, /if \(w == 2\) gSlash\(wx, 7, SC_RED\)/, 'Wi-Fi failure is crossed out in red');
   assert.match(ui, /if \(home\) drawLinkIcons\(/, 'only the home status row draws the icons');
   assert.ok(!/text\(link,/.test(ui), 'the link is a symbol, not "usb" / "ble" text (1.13.2)');
-  assert.match(ui, /pxUsb\(264, 7, usb \? SC_TEXT : SC_DIM\)/);
+  assert.match(ui, /pxUsb\(264 \+ dx, 7, usb \? SC_TEXT : SC_DIM\)/);
   assert.match(ui, /static const uint16_t BM_BT\[13\]/, 'status-row symbols are pixel bitmaps (1.13.4)');
   assert.match(ino, /uint8_t ic = btIconState\(\) \| wifiIconState\(\) << 2; if \(ic != lastIcons\)/);
 });

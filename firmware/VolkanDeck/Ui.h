@@ -39,13 +39,13 @@ static uint16_t onColor(uint16_t c) {
 }
 
 struct UFont { lgfx::PointerWrapper pw; lgfx::VLWfont vf; void load(const uint8_t* a, size_t n) { pw.set(a, n); vf.loadFont(&pw); } };
-UFont FM9, FM10, FM16, FSB11, FSB12, FB10, FB11, FB14, FB18, FB26, FN36, FN58;
+UFont FM9, FM10, FM16, FSB11, FSB12, FB10, FB11, FB14, FB18, FB26, FN36, FN50;
 
 static void fontsBegin() {
   FM9.load(fM9, sizeof(fM9)); FM10.load(fM10, sizeof(fM10)); FM16.load(fM16, sizeof(fM16));
   FSB11.load(fSB11, sizeof(fSB11)); FSB12.load(fSB12, sizeof(fSB12));
   FB10.load(fB10, sizeof(fB10)); FB11.load(fB11, sizeof(fB11)); FB14.load(fB14, sizeof(fB14)); FB18.load(fB18, sizeof(fB18)); FB26.load(fB26, sizeof(fB26));
-  FN36.load(fN36, sizeof(fN36)); FN58.load(fN58, sizeof(fN58));
+  FN36.load(fN36, sizeof(fN36)); FN50.load(fN50, sizeof(fN50));
 }
 
 static uint16_t mix(uint16_t a, uint16_t b, float t) {   // t = weight of a
@@ -282,8 +282,8 @@ static void drawLinkIcons(int right) {           // right: x where the icons mus
 // Status row is y 0..13, content y 15..167. x0: where the row starts (home: right of the animation).
 // Battery (1.13.3), iOS style: a capsule whose level is a solid fill, the number cut out of it,
 // a separate terminal nub, green while charging (small bolt on the left), red below 20 %.
-static void drawBattery() {
-  const int X = 284, Y = 1, W = 29, H = 12, R = 4;
+static void drawBattery(int dx = 0) {           // dx: 1.22.0, the clock home shows the row left of the picture
+  const int X = 284 + dx, Y = 1, W = 29, H = 12, R = 4;
   uint8_t p = min<uint8_t>(batPct, 100);
   bool low = p < 20 && !charging;
   uint16_t lvl = charging ? SC_GREEN : low ? SC_RED : SC_TEXT;
@@ -297,8 +297,8 @@ static void drawBattery() {
   if (fw) { spr.setClipRect(X, Y, fw, H); text(n, cx, cy, FB10, SC_BG, textdatum_t::middle_center); spr.clearClipRect(); }
   if (fw < W) { spr.setClipRect(X + fw, Y, W - fw, H); text(n, cx, cy, FB10, SC_TEXT, textdatum_t::middle_center); spr.clearClipRect(); }
   if (charging) {                                  // bolt left of the capsule
-    spr.fillTriangle(280, 1, 275, 8, 279, 8, SC_GREEN);
-    spr.fillTriangle(278, 6, 282, 6, 277, 13, SC_GREEN);
+    spr.fillTriangle(280 + dx, 1, 275 + dx, 8, 279 + dx, 8, SC_GREEN);
+    spr.fillTriangle(278 + dx, 6, 282 + dx, 6, 277 + dx, 13, SC_GREEN);
   }
 }
 // The time at the left of the status row (x0 .. x0 + 78): home since 1.15.1, every screen since 1.15.2 (no page number any more)
@@ -324,13 +324,15 @@ static void drawStatus(uint16_t dot, const char* link, int x0 = 2, bool home = f
   // Link (1.13.2): a symbol instead of "usb" / "ble". Home already shows Bluetooth's state, so a BLE link adds nothing there.
   bool usb = !strcmp(link, "usb"), ble = !strcmp(link, "ble");
   bool linkIcon = !(home && ble);
+  // 1.22.1: clock home, the row starts at the left edge above the clock: Bluetooth, Wi-Fi, cable, battery, microphone
+  const bool left = home && x0 < 0; const int dx = !left ? 0 : linkIcon ? -215 : -235;
   if (linkIcon) {
-    if (ble) pxBt(264, 7, C(0x60A5FA));
-    else { pxUsb(264, 7, usb ? SC_TEXT : SC_DIM); if (!usb) pxSlash(264, 7, 6, SC_DIM); }
+    if (ble) pxBt(264 + dx, 7, C(0x60A5FA));
+    else { pxUsb(264 + dx, 7, usb ? SC_TEXT : SC_DIM); if (!usb) pxSlash(264 + dx, 7, 6, SC_DIM); }
   }
-  if (home) drawLinkIcons(linkIcon ? 250 : 270);   // home only
-  if (micOff()) drawMicOff(home ? (linkIcon ? 250 : 270) - 46 : 242);
-  drawBattery();
+  if (home) drawLinkIcons((linkIcon ? 250 : 270) + dx);   // home only
+  if (micOff()) drawMicOff(left ? 331 + dx : home ? (linkIcon ? 250 : 270) - 46 : 242);
+  drawBattery(dx);
 }
 
 // A / B can open an app or a page (1.9.6): "__media", "__system", "__connections"
@@ -803,6 +805,27 @@ static void drawCard(uint8_t wdg, int x, int y, int w, int h) {
   }
 }
 
+// 1.22.0: a custom frame at another size than its square (an older 128 px file on the clock home, a 160 px one beside the
+// cards): bilinear, one row at a time. RGB565 is spread to 32 bits so the three channels are blended together.
+static void drawScaled(const uint16_t* px, int sw, int x, int y, int w) {
+  static uint16_t row[160];
+  if (w > 160) return;
+  auto ex = [](uint32_t c) { return (c | c << 16) & 0x07E0F81Fu; };
+  auto lerp = [](uint32_t a, uint32_t b, uint32_t t) { return ((a * (32 - t) + b * t) >> 5) & 0x07E0F81Fu; };
+  auto at = [&](int i, int& a, int& b, uint32_t& t) {
+    int f = max(0, ((2 * i + 1) * sw * 32) / (2 * w) - 16); a = min(f >> 5, sw - 1); b = min(a + 1, sw - 1); t = f & 31;
+  };
+  for (int j = 0; j < w; j++) {
+    int y0, y1; uint32_t ty; at(j, y0, y1, ty);
+    const uint16_t *r0 = px + y0 * sw, *r1 = px + y1 * sw;
+    for (int i = 0; i < w; i++) {
+      int x0, x1; uint32_t tx; at(i, x0, x1, tx);
+      uint32_t c = lerp(lerp(ex(r0[x0]), ex(r0[x1]), tx), lerp(ex(r1[x0]), ex(r1[x1]), tx), ty);
+      row[i] = c | c >> 16;
+    }
+    spr.pushImage(x, y + j, w, 1, (const lgfx::rgb565_t*)row);
+  }
+}
 int animShown = -1;                                // custom animation: frame last drawn (1.20.0)
 static void drawAnim(int x, int y, int w, int h, uint32_t t) {
   if (ecoActive && ecoAnimFps == 0 && homeFrameShown) return;
@@ -811,43 +834,44 @@ static void drawAnim(int x, int y, int w, int h, uint32_t t) {
   spr.fillRoundRect(x, y, w, h, 8, SC_PANEL);
   spr.setClipRect(x, y, w, h);
   int mx = x + w / 2, my = y + h / 2; float s = t / 1000.0f;
+  const float k = w / 128.0f;                      // 1.22.0: drawn for 128 px, larger on the clock home
   switch (S.animKind) {
     case A_FAN: {
       float cpu = cpuFresh() && !isnan(st.cpu.temp) ? st.cpu.temp : 45;
       float speed = 0.6f + max(0.0f, cpu - 35) / 25;
       float ang = s * speed * TWO_PI;
-      spr.fillArc(mx, my, 50, 52, 0, 360, SC_LINE);
+      spr.fillArc(mx, my, 50 * k, 52 * k, 0, 360, SC_LINE);
       for (int b = 0; b < 5; b++) {
         float a0 = ang + b * TWO_PI / 5;
         float px[18], py[18]; int n = 0;
-        float c1x = mx + cosf(a0 - .5f) * 44, c1y = my + sinf(a0 - .5f) * 44;
-        float p2x = mx + cosf(a0 + .35f) * 46, p2y = my + sinf(a0 + .35f) * 46;
-        float c2x = mx + cosf(a0 + .2f) * 22, c2y = my + sinf(a0 + .2f) * 22;
+        float c1x = mx + cosf(a0 - .5f) * 44 * k, c1y = my + sinf(a0 - .5f) * 44 * k;
+        float p2x = mx + cosf(a0 + .35f) * 46 * k, p2y = my + sinf(a0 + .35f) * 46 * k;
+        float c2x = mx + cosf(a0 + .2f) * 22 * k, c2y = my + sinf(a0 + .2f) * 22 * k;
         for (int i = 0; i <= 8; i++) { float u = i / 8.0f, v = 1 - u; px[n] = v*v*mx + 2*v*u*c1x + u*u*p2x; py[n++] = v*v*my + 2*v*u*c1y + u*u*p2y; }
         for (int i = 1; i <= 8; i++) { float u = i / 8.0f, v = 1 - u; px[n] = v*v*p2x + 2*v*u*c2x + u*u*mx; py[n++] = v*v*p2y + 2*v*u*c2y + u*u*my; }
         for (int i = 1; i < n - 1; i++) spr.fillTriangle(px[0], py[0], px[i], py[i], px[i + 1], py[i + 1], c);
       }
-      spr.fillSmoothCircle(mx, my, 11, SC_BG);
-      spr.fillArc(mx, my, 10, 12, 0, 360, c);
+      spr.fillSmoothCircle(mx, my, 11 * k, SC_BG);
+      spr.fillArc(mx, my, 10 * k, 12 * k, 0, 360, c);
       break; }
     case A_RADAR: {
-      for (int r : { 18, 34, 50 }) spr.drawCircle(mx, my, r, SC_LINE);
-      spr.drawFastHLine(mx - 54, my, 108, SC_LINE); spr.drawFastVLine(mx, my - 54, 108, SC_LINE);
+      for (int r : { 18, 34, 50 }) spr.drawCircle(mx, my, r * k, SC_LINE);
+      spr.drawFastHLine(mx - 54 * k, my, 108 * k, SC_LINE); spr.drawFastVLine(mx, my - 54 * k, 108 * k, SC_LINE);
       float a = fmodf(s * 1.6f, TWO_PI), deg = a * RAD_TO_DEG;
-      for (int i = 17; i >= 0; i--) spr.fillArc(mx, my, 0, 50, deg - (i + 1) * 2.865f, deg - i * 2.865f, mix(c, SC_PANEL, (1 - i / 18.0f) * .5f));
-      spr.drawWideLine(mx, my, mx + cosf(a) * 50, my + sinf(a) * 50, 1.0f, c);
+      for (int i = 17; i >= 0; i--) spr.fillArc(mx, my, 0, 50 * k, deg - (i + 1) * 2.865f, deg - i * 2.865f, mix(c, SC_PANEL, (1 - i / 18.0f) * .5f));
+      spr.drawWideLine(mx, my, mx + cosf(a) * 50 * k, my + sinf(a) * 50 * k, 1.0f, c);
       const float bl[3][2] = { { .7f, 24 }, { 2.4f, 40 }, { 4.1f, 30 } };
       for (auto& b : bl) {
         float d = fmodf(a - b[0] + TWO_PI * 2, TWO_PI), al = max(0.0f, 1 - d / 3);
-        if (al > 0) spr.fillSmoothCircle(mx + cosf(b[0]) * b[1], my + sinf(b[0]) * b[1], 3, mix(c, SC_PANEL, al));
+        if (al > 0) spr.fillSmoothCircle(mx + cosf(b[0]) * b[1] * k, my + sinf(b[0]) * b[1] * k, 3 * k, mix(c, SC_PANEL, al));
       }
       break; }
     case A_PULSE: {
       for (int i = 0; i < 3; i++) {
-        float p = fmodf(s * .6f + i / 3.0f, 1), r = 10 + p * 48, lw = 3 * (1 - p) + 1;
+        float p = fmodf(s * .6f + i / 3.0f, 1), r = (10 + p * 48) * k, lw = 3 * (1 - p) + 1;
         spr.fillArc(mx, my, r - lw / 2, r + lw / 2, 0, 360, mix(c, SC_PANEL, 1 - p));
       }
-      spr.fillSmoothCircle(mx, my, 9 + 2 * sinf(s * 6), c);
+      spr.fillSmoothCircle(mx, my, (9 + 2 * sinf(s * 6)) * k, c);
       break; }
     case A_EQ: {
       float bw = (w - 28) / 9.0f;
@@ -861,7 +885,8 @@ static void drawAnim(int x, int y, int w, int h, uint32_t t) {
       if (Anim& A = themeAnim(lightTheme); A.frames) {
         int f = animIndex(A, t, &A == &anim ? S.animFps : A.fps);   // the dark slot follows the speed setting
         const uint16_t* px = animFrame(A, f); animShown = f;
-        if (px) spr.pushImage(x, y, 128, 128, (const lgfx::rgb565_t*)px);
+        if (px && A.w == w) spr.pushImage(x, y, w, h, (const lgfx::rgb565_t*)px);
+        else if (px) drawScaled(px, A.w, x, y, w);
       } else text("Animasyon yüklenmedi", mx, my, FM10, SC_DIM, textdatum_t::middle_center);
       break;
     default:
@@ -891,8 +916,10 @@ static const int HOME_ANIM_Y = 21;                 // 2 + (166 - 128) / 2
 static void homeCardRect(int i, int& y, int& h) { y = HOME_CARD[i][1]; h = HOME_CARD[i][3]; }
 // 1.20.0: the usual home is a big clock beside the picture; the 2 x 2 cards are the other layout and the game view
 static bool homeCards() { return !S.homeClock || (S.gameCards && gameOn()); }
-static int homeAnimX() { return homeCards() ? 2 : 190; }
-static int homeAnimY() { return homeCards() ? HOME_ANIM_Y : 16; }
+// 1.22.0: beside the clock the picture is 160 x 160 (128 before); the status row and both keys moved left of it
+static int homeAnimX() { return homeCards() ? 2 : 158; }
+static int homeAnimY() { return homeCards() ? HOME_ANIM_Y : 5; }
+static int homeAnimW() { return homeCards() ? 128 : 160; }
 // what A and B do, right above the keys: the press; without one, hold and turn
 static String keyLabel(int b, uint8_t page) {
   int k = b ? KEY_B : KEY_A;
@@ -902,38 +929,50 @@ static String keyLabel(int b, uint8_t page) {
     if (uint8_t pg = quickPage(id)) return quickPageName(pg);
     uint8_t t = quickToggle(id);
     if (t == QA_PLAY) return media.playing ? "Duraklat" : "Oynat";
+    if (page == K_HOME && quickToggleOff(t)) return t == QA_MIC ? "Mikrofon" : "Ses";   // 1.22.0: red already says it is off
     if (t) return quickToggleName(t);
   }
   if (page == K_MEDIA) return b ? "Sonraki" : "Önceki";
   const String& id = S.keys[b ? KEY_B_TURN : KEY_A_TURN][0];
   if (!S.keyN[b ? KEY_B_TURN : KEY_A_TURN]) return "";
+  if (page == K_HOME) return id == "__tvol" ? "Ses" : id == "__tbright" ? "Parlaklık" : id == "__ttrack" ? "Şarkı" : "tut + çevir";   // 1.22.0: two keys in 152 px
   return id == "__tvol" ? "tut + çevir: ses" : id == "__tbright" ? "tut + çevir: parlaklık" : id == "__ttrack" ? "tut + çevir: şarkı" : "tut + çevir";
 }
 static void drawKeyStrip(uint8_t page) {
+  // 1.22.0: beside the picture B sits right after A; a short label leaves its room to the other one
+  const bool side = page == K_HOME; int room[2] = { 132, 132 }, bx = 302;
+  if (side) {
+    String la = keyLabel(0, page), lb = keyLabel(1, page);
+    int wa = la.length() ? textW(la, FSB12) : 0, wb = lb.length() ? textW(lb, FSB12) : 0;
+    if (!wa) bx = 2;
+    const int all = wa && wb ? 104 : 132;           // 152 - two 20 px badges - 8 px between
+    room[0] = min(wa, max(all / 2, all - wb)); room[1] = min(wb, max(all / 2, all - room[0]));
+    if (wa) bx = 2 + 20 + room[0] + 8;
+  }
   for (int b = 0; b < 2; b++) {
     int k = b ? KEY_B : KEY_A; uint8_t t = S.keyN[k] ? quickToggle(S.keys[k][0]) : 0; bool off = quickToggleOff(t) || (t == QA_GAME && gameOn());
     String l = keyLabel(b, page); if (!l.length()) continue;
-    int x = b ? 302 : 2;
+    int x = b ? bx : 2; bool right = b && !side;
     spr.fillRoundRect(x, 151, 16, 16, 4, SC_TEXT); text(b ? "B" : "A", x + 8, 159, FB11, SC_BG, textdatum_t::middle_center);
-    text(fit(l, 132, FSB12), b ? 296 : 24, 159, FSB12, off ? (t == QA_GAME ? SC_GREEN : SC_RED) : SC_TEXT, b ? textdatum_t::middle_right : textdatum_t::middle_left);
+    text(fit(l, room[b], FSB12), right ? 296 : x + (side ? 20 : 22), 159, FSB12, off ? (t == QA_GAME ? SC_GREEN : SC_RED) : SC_TEXT, right ? textdatum_t::middle_right : textdatum_t::middle_left);
   }
 }
 static void gPlay(int cx, int cy, int s, uint16_t c);
-static void drawHomeClock() {                     // x 2..186, y 16..146
+static void drawHomeClock() {                     // x 2..154, y 16..146
   struct tm t; bool ok = localTime(t);
-  spr.fillRect(2, 16, 186, 130, SC_BG);
+  spr.fillRect(2, 16, 152, 130, SC_BG);
   char b[8] = "--:--"; if (ok) snprintf(b, sizeof b, "%02d:%02d", t.tm_hour, t.tm_min);
-  text(b, 4, 56, FN58, ok ? SC_TEXT : SC_DIM);
+  text(b, 3, 56, FN50, ok ? SC_TEXT : SC_DIM);
   if (ok) text(String(t.tm_mday) + " " + MON_TR[t.tm_mon] + " " + DAY_TR[t.tm_wday], 6, 98, FB18, SC_SUB);
   bool song = companionOn() && media.stamp && millis() - media.stamp < 6000 && media.playing && media.title.length();
-  if (song) { gPlay(12, 128, 10, SC_ACC); text(fit(media.title, 160, FSB12), 24, 128, FSB12, SC_TEXT); }
-  else if (wxFresh() && !isnan(st.wx.temp)) text(fit(String((int)roundf(st.wx.temp)) + "° " + (st.wx.city.length() ? st.wx.city : S.wxCity), 176, FSB12), 6, 128, FSB12, SC_TEXT);
+  if (song) { gPlay(12, 128, 10, SC_ACC); text(fit(media.title, 128, FSB12), 24, 128, FSB12, SC_TEXT); }
+  else if (wxFresh() && !isnan(st.wx.temp)) text(fit(String((int)roundf(st.wx.temp)) + "° " + (st.wx.city.length() ? st.wx.city : S.wxCity), 146, FSB12), 6, 128, FSB12, SC_TEXT);
 }
 static void drawHome() {
   if (!homeCards()) {
     drawHomeClock();
-    if (!(ecoActive && ecoAnimFps == 0 && homeFrameShown)) spr.fillRoundRect(190, 16, 128, 128, 8, SC_PANEL);
-    drawAnim(homeAnimX(), homeAnimY(), 128, 128, millis());
+    if (!(ecoActive && ecoAnimFps == 0 && homeFrameShown)) spr.fillRoundRect(homeAnimX(), homeAnimY(), homeAnimW(), homeAnimW(), 8, SC_PANEL);
+    drawAnim(homeAnimX(), homeAnimY(), homeAnimW(), homeAnimW(), millis());
     drawKeyStrip(K_HOME);
     return;
   }
@@ -948,20 +987,20 @@ static void pushRegion(int x, int y, int w, int h) {
 }
 static void renderEcoAnim(uint32_t now) {
   if (ecoAnimFps <= 0) return;
-  { int ax = homeAnimX(), ay = homeAnimY(); drawAnim(ax, ay, 128, 128, now); pushRegion(ax, ay, 128, 128); }
+  { int ax = homeAnimX(), ay = homeAnimY(), aw = homeAnimW(); drawAnim(ax, ay, aw, aw, now); pushRegion(ax, ay, aw, aw); }
 }
-// 1.20.0: only the animation is due → draw and send its 128 x 128 square, not the whole screen; a GIF frame that is
+// 1.20.0: only the animation is due → draw and send its square, not the whole screen; a GIF frame that is
 // still the current one is not sent again
 static void renderHomeAnim(uint32_t now) {
   if (S.animKind == A_CUSTOM) {
     Anim& A = themeAnim(lightTheme);
     if (!A.frames || animIndex(A, now, &A == &anim ? S.animFps : A.fps) == animShown) return;
   }
-  { int ax = homeAnimX(), ay = homeAnimY(); drawAnim(ax, ay, 128, 128, now); pushRegion(ax, ay, 128, 128); }
+  { int ax = homeAnimX(), ay = homeAnimY(), aw = homeAnimW(); drawAnim(ax, ay, aw, aw, now); pushRegion(ax, ay, aw, aw); }
 }
 static void renderEcoClock() {
   if (items.empty() || mailActive() || panelOn) return;
-  if (homeShown() && !homeCards()) { drawHomeClock(); pushRegion(2, 16, 186, 130); return; }
+  if (homeShown() && !homeCards()) { drawHomeClock(); pushRegion(2, 16, 152, 130); return; }
   { int sx = homeShown() ? 134 : 2; drawStatusClock(sx); pushRegion(sx, 0, 78, 14); }   // the time in the status row (1.15.2: every screen)
   if (homeShown()) {
     for (int i = 0; i < 4; i++) if (S.cards[i] == W_CLOCK) { const int16_t* r = HOME_CARD[i]; drawCard(W_CLOCK, r[0], r[1], r[2], r[3]); pushRegion(r[0], r[1], r[2], r[3]); }
@@ -1366,9 +1405,9 @@ static void render(const char* link) {
   drawHud(); drawToast();
   if (ecoActive && ecoAnimFps == 0 && homeFrameShown && !panelOn && homeShown()) {
     // Preserve the complete LCD frame, even when stats/theme/link dirty the rest.
-    const int ax = homeAnimX(), ay = homeAnimY();
-    pushRegion(0, 0, 320, ay); pushRegion(0, ay, ax, 128);
-    pushRegion(ax + 128, ay, 192 - ax, 128); pushRegion(0, ay + 128, 320, 42 - ay);
+    const int ax = homeAnimX(), ay = homeAnimY(), aw = homeAnimW();
+    pushRegion(0, 0, 320, ay); pushRegion(0, ay, ax, aw);
+    pushRegion(ax + aw, ay, 320 - aw - ax, aw); pushRegion(0, ay + aw, 320, 170 - aw - ay);
   } else spr.pushSprite(0, 0);
   homeFrameShown = homeShown();
   if (panelOn) homeFrameShown = false;

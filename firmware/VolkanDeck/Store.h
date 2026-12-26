@@ -335,14 +335,14 @@ static void pruneIcons() {
   for (auto& p : del) LittleFS.remove(p);
 }
 
-/* ---------- custom animation (128x128 RGB565 frames) ----------
+/* ---------- custom animation (square RGB565 frames: 160x160 since 1.22.0, older files 128x128) ----------
    Stored in LittleFS as /anim.bin (12-byte header 'VDAN' w h n fps flags + frames), so it survives power-off.
    flags bit0: a table of n uint16 per-frame durations (ms) follows the header, so a GIF keeps its own timing.
    Two slots (1.7.0): /anim.bin for the dark theme, /anim_light.bin for the light theme; a missing slot uses the other.
    Loaded into PSRAM when possible; otherwise frames are streamed from flash one at a time. */
-static const size_t ANIM_FRAME = 128 * 128 * 2;
+static bool animSizeOk(int w, int h) { return w == h && (w == 128 || w == 160); }
 struct Anim { const char* path; int w = 0, h = 0, frames = 0, fps = 15; uint16_t* buf = nullptr; bool stream = false; uint16_t* frameBuf = nullptr; int cur = -1;
-               uint16_t delays[60]; uint32_t total = 0; size_t data = 12; File file; };
+               uint16_t delays[60]; uint32_t total = 0; size_t data = 12; File file; size_t bytes() const { return (size_t)w * h * 2; } };
 Anim anim{ "/anim.bin" }, animLight{ "/anim_light.bin" };
 static Anim& animSlot(bool light) { return light ? animLight : anim; }
 
@@ -369,8 +369,8 @@ static bool loadAnim(Anim& A) {
   uint8_t hd[12];
   if (f.read(hd, 12) != 12 || memcmp(hd, "VDAN", 4)) { f.close(); return false; }
   int w = hd[4] | hd[5] << 8, h = hd[6] | hd[7] << 8, n = hd[8] | hd[9] << 8;
-  size_t bytes = ANIM_FRAME * n, data = (hd[11] & 1) ? 12 + 2 * n : 12;
-  if (w != 128 || h != 128 || n <= 0 || n > 60 || f.size() < data + bytes) { f.close(); return false; }
+  size_t bytes = (size_t)w * h * 2 * n, data = (hd[11] & 1) ? 12 + 2 * n : 12;
+  if (!animSizeOk(w, h) || n <= 0 || n > 60 || f.size() < data + bytes) { f.close(); return false; }
   A.w = w; A.h = h; A.frames = n; A.fps = hd[10] ? hd[10] : 15; A.data = data;
   if (hd[11] & 1) {
     uint8_t dl[120];
@@ -382,7 +382,9 @@ static bool loadAnim(Anim& A) {
   if (b && f.read((uint8_t*)b, bytes) == bytes) { animClean(A, b, bytes / 2); A.buf = b; f.close(); return true; }
   if (b) free(b);
   // not enough RAM: keep the file open and read one frame at a time
-  if (!A.frameBuf) A.frameBuf = (uint16_t*)malloc(ANIM_FRAME);
+  if (A.frameBuf) free(A.frameBuf);                // the last file may have been another size
+  A.frameBuf = psramOk() ? (uint16_t*)ps_malloc(A.bytes()) : nullptr;
+  if (!A.frameBuf) A.frameBuf = (uint16_t*)malloc(A.bytes());
   if (!A.frameBuf) { f.close(); A.frames = 0; return false; }
   A.file = f; A.stream = true; A.cur = -1;
   return true;
@@ -396,12 +398,12 @@ static Anim& themeAnim(bool light) {
 
 static const uint16_t* animFrame(Anim& A, int i) {
   if (!A.frames) return nullptr;
-  if (A.buf) return A.buf + (size_t)i * 128 * 128;
+  if (A.buf) return A.buf + (size_t)i * A.w * A.h;
   if (A.stream && A.file) {
     if (i != A.cur) {
-      A.file.seek(A.data + (size_t)i * ANIM_FRAME);
-      if (A.file.read((uint8_t*)A.frameBuf, ANIM_FRAME) != ANIM_FRAME) return nullptr;
-      animClean(A, A.frameBuf, ANIM_FRAME / 2);
+      A.file.seek(A.data + (size_t)i * A.bytes());
+      if (A.file.read((uint8_t*)A.frameBuf, A.bytes()) != A.bytes()) return nullptr;
+      animClean(A, A.frameBuf, A.bytes() / 2);
       A.cur = i;
     }
     return A.frameBuf;
