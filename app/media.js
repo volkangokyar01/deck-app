@@ -122,6 +122,42 @@ function helperClient(script = 'win-helper.ps1', { idleMs = 0, readyMs = 20000, 
 const hostHelper = helperClient(), artHelper = helperClient('win-helper.ps1', { idleMs: 10 * 60e3 });
 const ps = (op, args, timeout) => (op === 'art' ? artHelper : hostHelper).call(op, args, timeout);
 const art = require('./art').create({ run, ps });
+// 2026-12-26: the player whose own volume "Müzik sesi" changes: the one last shown on the deck, else Spotify
+const WIN_BROWSERS = [[/chrome/, 'chrome'], [/msedge|edge/, 'msedge'], [/brave/, 'brave'], [/opera/, 'opera'], [/firefox|308046b0af4a39cb/, 'firefox'], [/vivaldi/, 'vivaldi'], [/arc/, 'Arc']];
+let musicCand = null;
+function musicTarget(c = musicCand) {
+  if (c && c.player === 'music') return { id: 'music', name: 'Apple Music', procs: ['AppleMusic', 'iTunes'] };
+  if (c && c.player === 'ytmusic') {
+    if (c.native) return { id: 'ytmusic', name: 'YouTube Music', procs: ['YouTube Music', 'YouTube-Music'] };
+    const b = WIN_BROWSERS.find(([re]) => re.test(String(c.app || '').toLowerCase()));
+    if (b) return { id: 'ytmusic', name: 'Tarayıcı', procs: [b[1]] };
+  }
+  return { id: 'spotify', name: 'Spotify', procs: ['Spotify'] };
+}
+// Output devices: a short name for the deck; "Kulaklıklar (2- Arctis Nova 7)" -> "Arctis Nova 7", "Sonar - Media (...)" -> "Sonar - Media"
+function outputName(full) {
+  const m = String(full || '').match(/^(.*?)\s*\((.*)\)\s*$/); if (!m) return String(full || '').trim();
+  return /^(hoparlör|kulaklık|speaker|headphone|headset|kulaklıklı|dijital|digital)/i.test(m[1]) ? m[2].replace(/^\d+-\s*/, '').trim() : m[1].trim();
+}
+async function audioOutputs() {
+  if (!IS_WIN) return [];
+  const r = await ps('outs', {}, 5000);
+  return r.ok ? [].concat(r.r || []).map(o => ({ id: o.id, name: outputName(o.name), full: o.name, current: !!o.def })) : [];
+}
+// The next of the chosen outputs that is connected now (none chosen: all of them)
+function nextOutput(list, picks) {
+  const pool = picks && picks.length ? picks.map(p => { const o = list.find(x => x.id === p.id); return o && { ...o, name: p.label || o.name }; }).filter(Boolean) : list;
+  if (!pool.length) return null;
+  return pool[(pool.findIndex(o => o.current) + 1) % pool.length];
+}
+async function audioOutputNext(picks) {
+  if (!IS_WIN) return { ok: false, error: "macOS'te yok" };
+  const to = nextOutput(await audioOutputs(), Array.isArray(picks) ? picks : []);
+  if (!to) return { ok: false, error: 'Seçili ses çıkışı bağlı değil' };
+  if (to.current) return { ok: true, name: to.name, same: true };
+  const r = await ps('setout', { id: to.id }, 5000);
+  return r.ok && r.r ? { ok: true, name: to.name } : { ok: false, error: 'Ses çıkışı değişmedi' };
+}
 function winClass(app) {
   const a = String(app || '').toLowerCase();
   if (/spotify/.test(a)) return ['spotify', 'Spotify', true];
@@ -292,10 +328,10 @@ async function macBrightness(set) {
 
 /* ===================== public API ===================== */
 let winSys = { vol: null, mute: false, mic: -1 }, winBright = { v: null, at: 0 };
-async function hostState({ target = 'auto', launch = 'none', media = true, sys = true } = {}) {
+async function hostState({ target = 'auto', launch = 'none', media = true, sys = true, music = false } = {}) {
   const out = {};
   if (IS_WIN) {
-    if (media) out.media = shapeForTarget(pick((await winMedia(target)) || [], target), target, launch);
+    if (media) { const c = pick((await winMedia(target)) || [], target); musicCand = c; out.media = shapeForTarget(c, target, launch); }
     if (sys) {
       const v = await ps('vol', {}, 3000);
       if (v.ok && v.r) winSys = { vol: v.r.vol, mute: !!v.r.mute, mic: v.r.mic ?? -1 };
@@ -304,14 +340,16 @@ async function hostState({ target = 'auto', launch = 'none', media = true, sys =
         winBright = { v: b.ok && b.r >= 0 ? b.r : null, at: Date.now() };
       }
       out.sys = { vol: winSys.vol, mute: winSys.mute, bright: winBright.v, micMute: winSys.mic < 0 ? null : winSys.mic === 1 };
+      if (music) { const t = musicTarget(), m = await ps('appvol', { names: t.procs }, 3000); Object.assign(out.sys, { music: m.ok && m.r >= 0 ? m.r : null, musicName: t.name }); }
     }
   } else if (IS_MAC) {
     const cands = await macPoll(media, sys);
-    if (media) out.media = shapeForTarget(pick(cands, target), target, launch);
+    if (media) { const c = pick(cands, target); musicCand = c; out.media = shapeForTarget(c, target, launch); }
     if (sys) {
       if (!macBright.broken && Date.now() - macBright.at > 5000) await macBrightness();
       else if (macBright.broken && Date.now() - macBright.at > 60000) { macBright.broken = false; await macBrightness(); }
       out.sys = { vol: macVol.vol, mute: macVol.mute, bright: macBright.broken ? null : macBright.v, micMute: macVol.mic == null ? null : macVol.mic === 0 };
+      if (music) { const a = MAC_APPS[musicTarget().id] || 'Spotify', r = await run('osascript', ['-e', `if application "${a}" is running then tell application "${a}" to return sound volume`], 3000), v = parseInt(r.stdout, 10); Object.assign(out.sys, { music: r.code || isNaN(v) ? null : v, musicName: a === 'Music' ? 'Apple Music' : a }); }
     }
   }
   return out;
@@ -389,6 +427,7 @@ async function sysSet(o = {}) {
   if (IS_WIN) {
     if (o.vol != null) { const r = await ps('setvol', { v: Math.round(o.vol) }, 3000); res.vol = r.ok; if (r.ok) winSys.vol = Math.round(o.vol); }
     if (o.mute != null) { const r = await ps('setmute', { v: !!o.mute }, 3000); res.mute = r.ok; if (r.ok) winSys.mute = !!o.mute; }
+    if (o.music != null) { const r = await ps('appvol', { names: musicTarget().procs, v: Math.max(0, Math.min(100, Math.round(o.music))) }, 3000); res.music = r.ok && r.r >= 0; }
     if (o.micMute != null) { const r = await ps('setmicmute', { v: !!o.micMute }, 3000); res.micMute = r.ok && r.r > 0; if (res.micMute) winSys.mic = o.micMute ? 1 : 0; }
     if (o.bright != null) { const r = await ps('setbright', { v: Math.round(o.bright) }, 8000); res.bright = r.ok && r.r > 0; if (res.bright) winBright = { v: Math.round(o.bright), at: Date.now() }; }
   } else if (IS_MAC) {
@@ -398,10 +437,11 @@ async function sysSet(o = {}) {
     const micTo = o.micMute == null ? null : o.micMute ? 0 : Math.max(5, macVol.micPrev || 75);
     if (micTo != null) lines.push(`set volume input volume ${micTo}`);
     if (lines.length) { const r = await run('osascript', lines.flatMap(l => ['-e', l]), 3000); res.vol = r.code === 0; if (res.vol) { if (o.vol != null) macVol.vol = Math.round(o.vol); if (o.mute != null) macVol.mute = !!o.mute; if (micTo != null) macVol.mic = micTo; } }
+    if (o.music != null) { const a = MAC_APPS[musicTarget().id] || 'Spotify', r = await run('osascript', ['-e', `if application "${a}" is running then tell application "${a}" to set sound volume to ${Math.max(0, Math.min(100, Math.round(o.music)))}`], 3000); res.music = r.code === 0; }
     if (o.bright != null) { const v = await macBrightness(o.bright); res.bright = v != null; }
   }
   return res;
 }
 
 function stop() { hostHelper.stop(); artHelper.stop(); }
-module.exports = { helperClient, hostState, mediaArt: art.get, mediaArtWait: art.wait, createMacSource, parseMacLines, asPlayer, mediaControl, sysSet, stop, devText, launchTarget, shapeForTarget, createMediaController };
+module.exports = { helperClient, hostState, mediaArt: art.get, mediaArtWait: art.wait, createMacSource, parseMacLines, asPlayer, mediaControl, sysSet, audioOutputs, audioOutputNext, nextOutput, outputName, musicTarget, stop, devText, launchTarget, shapeForTarget, createMediaController };

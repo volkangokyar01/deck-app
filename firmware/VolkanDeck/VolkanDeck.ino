@@ -277,10 +277,13 @@ static void quickAct(const String& id) {
         case QA_SHOT: hostKey(8, 0x46, 2 | 8, 0x20, "Ekran görüntüsü alındı"); break;  // Win+PrtSc · Shift+Cmd+3
         case QA_CLIP: hostKey(8 | 4, 0x0A, 0, 0, "Son an kaydı istendi"); break;       // Win+Alt+G (Game Bar)
         case QA_DESK: hostKey(8, 0x07, 0, 0x44, nullptr); break;                       // Win+D · F11
+        case QA_OUT:                                                                  // 1.21.0: next sound output, by the desktop app
+          if (S.hostMac) toast("macOS'te yok"); else if (!companionOn()) toast("Masaüstü uygulaması gerekli"); else evtSys("output", 1);
+          break;
       }
       dirty = true; return;
     }
-    if (t == QA_MIC) { toggleMic(); if (sysLive() && sysSt.mic >= 0) toast(sysSt.mic ? "Mikrofon kapalı" : "Mikrofon açık"); }
+    if (t == QA_MIC) { toggleMic(); if (sysLive() && sysSt.mic >= 0) hudShow(HUD_MIC); }
     else { toggleMute(); toast(sysLive() && sysSt.vol >= 0 ? (sysSt.mute ? "Ses kapalı" : "Ses açık") : String("Sessiz tuşu gönderildi")); }
     dirty = true; return;
   }
@@ -331,7 +334,7 @@ static void bootWakeLoop() {
   else if (millis() - bootWakeAt > 30000) { bootWakeAt = 0; toast("Wi-Fi bağlanamadı: bilgisayar açılamadı", 3000); dirty = true; }
 }
 /* ---------- media & system pages ---------- */
-bool volPending = false, brightPending = false;
+bool volPending = false, brightPending = false, musicPending = false;
 
 static void mediaAction(const char* act, uint16_t key) {
   mediaFlashAct = act; mediaFlashAt = millis(); dirty = true;
@@ -373,6 +376,15 @@ static void levelStep(bool vol, int steps) {
     keyFlash = steps > 0 ? 1 : -1; keyFlashWhat = vol ? 1 : 2; keyFlashAt = millis();
   }
   adjustAt = millis(); dirty = true;
+}
+
+// 1.21.0: the player's own volume (Spotify in the Windows volume mixer); the game and the voice chat keep theirs
+static void musicStep(int steps) {
+  if (sysLive() && sysSt.music >= 0) {
+    sysSt.music = constrain(sysSt.music + steps * 2 * levelBoost(steps), 0, 100);
+    sysLocalAt = millis(); musicPending = true; hudShow(HUD_MUSIC);
+  } else toast(!sysLive() ? String("Masaüstü uygulaması gerekli") : (sysSt.musicName.length() ? sysSt.musicName : String("Müzik")) + " kapalı");
+  dirty = true;
 }
 
 static void toggleMic() {      // microphone mute needs the desktop app (no standard keyboard key for it)
@@ -428,6 +440,7 @@ static bool chordTurn(int steps) {
     }
     return true;
   }
+  if (id == "__tmusic") { musicStep(steps); return true; }
   bool vol = id == "__tvol";
   if (panelOn) { panelOn = vol ? 1 : 2; panelAt = now; }
   else if (k == K_SYS) { if (adjust) adjust = vol ? 1 : 2; }
@@ -478,7 +491,7 @@ static void connAct() {
         toast("Siliniyor…"); render(linkName());
         toast(bleForget() ? "Eşleşmeler silindi · bilgisayarlarda da kaldır" : "Silinemedi: cihazı yeniden başlatıp dene", 3500);
       }
-      else connConfirmAt = millis() | 1;
+      else connConfirmAt = max<uint32_t>(1, millis());   // never ahead of now (see keyPoll)
       break;
   }
   dirty = true;
@@ -558,6 +571,7 @@ static void keySingle(bool isA) {
   else if (k == K_MEDIA) { if (isA) mediaAction("prev", CC_PREV); else mediaAction("next", CC_NEXT); }
   else if (k == K_SYS) { if (isA) toggleMute(); else toggleMic(); if (adjust) adjustAt = millis(); }
 }
+static const uint32_t DBL_MS = 500;              // second (or third) press within this time; 280 until 1.21.1
 static void keyPoll(bool isA) {
   Btn& b = isA ? bA : bB;
   static uint32_t pend[2] = { 0, 0 }; uint32_t& p = pend[isA ? 0 : 1];
@@ -575,14 +589,13 @@ static void keyPoll(bool isA) {
     wakeUp();
     if (p) { p = 0; evtInput(isA ? "a_dbl" : "b_dbl"); runKey(dbl); return; }
     evtInput(isA ? "a" : "b");
-    if (S.keyN[dbl]) p = now | 1; else keySingle(isA);
+    if (S.keyN[dbl]) p = now ? now : 1; else keySingle(isA);   // not now | 1: one ms ahead wraps the unsigned wait below
   }
-  if (p && now - p >= 280 && !b.raw) { p = 0; keySingle(isA); }
+  if (p && now - p >= DBL_MS && !b.raw) { p = 0; keySingle(isA); }
 }
 
 static void handleInput() {
   // encoder
-  static const uint32_t DBL_MS = 280;            // second press within this time = double press
   static uint32_t pressPendingAt = 0;            // a press that may still become a double press
   // 1.20.2: three presses in a row (default: game mode) on home, apps, Kartlar and Medya. The quick panel opens at the
   // second press as before and closes again at the third; only Medya's player change waits for a possible third press.
@@ -619,11 +632,11 @@ static void handleInput() {
       uint8_t k = curKind();
       bool plain = k == K_HOME || k == K_APP || k == K_WIDGETS;
       bool dbl = k == K_MEDIA ? companionOn() : plain && S.keyN[KEY_KNOB_DBL];
-      bool more = taps && now - tapAt < 350;
+      bool more = taps && now - tapAt < DBL_MS;
       if (more) taps++; else taps = S.keyN[KEY_KNOB_TPL] && !panelOn && (plain || k == K_MEDIA) ? 1 : 0;
       tapAt = now;
       if (taps == 3) { taps = 0; pressPendingAt = playerPendingAt = 0; panelClose(); runKey(KEY_KNOB_TPL); }
-      else if (panelOn) { if (now - panelOpenedAt > 350) { panelOn = panelOn == 1 ? 2 : 1; panelAt = now; dirty = true; } }   // not the 2nd click of a double press
+      else if (panelOn) { if (now - panelOpenedAt > DBL_MS) { panelOn = panelOn == 1 ? 2 : 1; panelAt = now; dirty = true; } }   // not the 2nd click of a double press
       else if (dbl && plain && (k == K_WIDGETS || (k == K_HOME && !S.keyN[KEY_KNOB]))) runKey(KEY_KNOB_DBL);
       else if (dbl && pressPendingAt && now - pressPendingAt < DBL_MS) { pressPendingAt = 0; if (k != K_MEDIA) runKey(KEY_KNOB_DBL); else if (taps) playerPendingAt = now ? now : 1; else cyclePlayer(); }
       else if (dbl) pressPendingAt = now ? now : 1;
@@ -640,7 +653,7 @@ static void handleInput() {
     dirty = true;
   }
   if (pressPendingAt && now - pressPendingAt >= DBL_MS) { pressPendingAt = 0; onPress(); }
-  if (playerPendingAt && now - playerPendingAt >= 350) { playerPendingAt = 0; cyclePlayer(); }
+  if (playerPendingAt && now - playerPendingAt >= DBL_MS) { playerPendingAt = 0; cyclePlayer(); }
 
   keyPoll(true); keyPoll(false);
 
@@ -777,6 +790,10 @@ void loop() {
   // media / system pages: send level changes (throttled), leave adjust mode after a pause
   static uint32_t volSentAt = 0, brightSentAt = 0;
   if (volPending && now - volSentAt >= 60) { volPending = false; volSentAt = now; evtSys("vol", sysSt.vol); }
+  static uint32_t musicSentAt = 0;
+  if (musicPending && now - musicSentAt >= 60) { musicPending = false; musicSentAt = now; evtSys("music", sysSt.music); }
+  static bool micWas = false; if (micOff() != micWas) { micWas = micOff(); dirty = true; }   // the sign in the status row
+  if (outDirty) { outDirty = false; wakeUp(); dirty = true; }
   if (brightPending && now - brightSentAt >= 200) { brightPending = false; brightSentAt = now; evtSys("bright", sysSt.bright); }
   if (adjust && now - adjustAt > 6000) { adjust = 0; dirty = true; }
   uint8_t kind = curKind();

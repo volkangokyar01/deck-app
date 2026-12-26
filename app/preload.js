@@ -36,6 +36,8 @@ contextBridge.exposeInMainWorld('deck', {
   hostState: o => ipcRenderer.invoke('host-state', o),
   mediaArt: (key, waitMs) => ipcRenderer.invoke('media-art', key, waitMs),
   mediaControl: (action, target, options) => ipcRenderer.invoke('media-ctl', action, target, options),
+  audioOutputs: () => ipcRenderer.invoke('audio-outputs'),
+  audioOutputNext: picks => ipcRenderer.invoke('audio-output-next', picks),
   sysSet: o => ipcRenderer.invoke('sys-set', o),
   mailSettings: patch => ipcRenderer.invoke('mail-settings', patch),
   openOutlook: () => ipcRenderer.invoke('mail-open'),

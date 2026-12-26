@@ -533,6 +533,8 @@ ipcMain.handle('host-state', async (ev, o) => {
 });
 ipcMain.handle('media-art', (ev, key, waitMs) => mediaPaused() ? null : media.mediaArtWait(String(key || ''), Math.max(0, Math.min(5000, Number(waitMs) || 0))));
 ipcMain.handle('media-ctl', (ev, action, target, options) => mediaPaused() ? { ok: false, error: 'Güncelleme kuruluyor.' } : media.mediaControl(String(action || ''), String(target || 'auto'), { launch: options?.launch, launchPlayer: launchMediaPlayer }).catch(e => ({ ok: false, error: e.message })));
+ipcMain.handle('audio-outputs', () => media.audioOutputs().catch(() => []));
+ipcMain.handle('audio-output-next', (ev, picks) => media.audioOutputNext(picks).catch(e => ({ ok: false, error: e.message })));
 ipcMain.handle('sys-set', (ev, o) => mediaPaused() ? {} : media.sysSet(o || {}).catch(e => ({ error: e.message })));
 app.on('will-quit', () => { updater.stop(); media.stop(); stats.stop(); mailWatcher.stop(); });
 

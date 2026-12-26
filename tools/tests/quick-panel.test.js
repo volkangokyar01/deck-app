@@ -56,18 +56,18 @@ function deck({ dbl = ['__quick'], knob = [], a = [], b = [], more = {} } = {}) 
 
 test('double press opens the quick panel on an app; one press still opens the app', () => {
   const d = deck(); d.ctx.sel = 1;
-  d.press('enc'); d.press('enc'); d.run(500);
+  d.press('enc'); d.press('enc'); d.run(760);
   assert.equal(d.ctx.panelOn, 1); assert.deepEqual(d.log, [], 'the app does not start');
-  d.run(300); d.press('enc'); assert.equal(d.ctx.panelOn, 2, 'one press: brightness');
+  d.run(560); d.press('enc'); assert.equal(d.ctx.panelOn, 2, 'one press: brightness');
   d.turn(2); assert.equal(d.ctx.sysSt.bright, 60); assert.equal(d.ctx.sysSt.vol, 50);
   d.press('a'); d.press('b'); assert.deepEqual(d.log, ['play_pause', 'next']);
   d.down('enc'); d.run(800); d.up('enc'); assert.equal(d.ctx.panelOn, 0); assert.equal(d.ctx.sel, 1, 'closing keeps the page under it');
-  d.press('enc'); d.run(400); assert.equal(d.log.at(-1), 'launch x');
+  d.press('enc'); d.run(660); assert.equal(d.log.at(-1), 'launch x');
 });
 test('home without a knob action: a single press opens the panel, the second click of a double press changes nothing', () => {
   const d = deck(); d.press('enc'); assert.equal(d.ctx.panelOn, 1);
   d.press('enc'); assert.equal(d.ctx.panelOn, 1);
-  const k = deck({ knob: ['x'] }); k.press('enc'); k.run(400); assert.equal(k.ctx.panelOn, 0); assert.deepEqual(k.log, ['key KEY_KNOB']);
+  const k = deck({ knob: ['x'] }); k.press('enc'); k.run(660); assert.equal(k.ctx.panelOn, 0); assert.deepEqual(k.log, ['key KEY_KNOB']);
 });
 test('hold + turn works on every screen: A = volume, B = brightness, knob = song; the release does nothing', () => {
   const d = deck({ a: ['x'], b: ['y'] });
@@ -75,7 +75,7 @@ test('hold + turn works on every screen: A = volume, B = brightness, knob = song
     d.ctx.sel = sel; d.log.length = 0; d.ctx.sysSt.vol = d.ctx.sysSt.bright = 50;
     d.down('a'); d.turn(3); d.up('a'); assert.equal(d.ctx.sysSt.vol, 56); assert.equal(d.ctx.sel, sel, 'the wheel stays');
     d.down('b'); d.turn(-2); d.up('b'); assert.equal(d.ctx.sysSt.bright, 40);
-    d.down('enc'); d.run(120); d.turn(1); d.up('enc'); d.run(400); assert.equal(d.log.filter(x => x === 'next').length, 1);
+    d.down('enc'); d.run(120); d.turn(1); d.up('enc'); d.run(660); assert.equal(d.log.filter(x => x === 'next').length, 1);
     assert.ok(!d.log.some(x => /^key|^launch/.test(x)), 'neither the key list nor the app runs: ' + d.log);
   }
 });
@@ -87,11 +87,11 @@ test('A / B run their own actions on every screen; without one the page keeps it
 test('double press and hold on A / B: only a key with a double press waits; the hold list runs on release when the key also turns', () => {
   const d = deck({ a: ['x'], b: ['y'], more: { KEY_B_DBL: ['z'], KEY_A_HOLD: ['h'], KEY_B_HOLD: ['h'], KEY_B_TURN: [] } });
   d.press('a'); assert.deepEqual(d.log, ['key KEY_A'], 'A acts at once');
-  d.log.length = 0; d.press('b'); assert.deepEqual(d.log, []); d.run(300); assert.deepEqual(d.log, ['key KEY_B']);
-  d.log.length = 0; d.press('b'); d.press('b'); d.run(400); assert.deepEqual(d.log, ['key KEY_B_DBL']);
+  d.log.length = 0; d.press('b'); assert.deepEqual(d.log, []); d.run(560); assert.deepEqual(d.log, ['key KEY_B']);
+  d.log.length = 0; d.press('b'); d.press('b'); d.run(660); assert.deepEqual(d.log, ['key KEY_B_DBL']);
   d.log.length = 0; d.down('a'); d.run(700); assert.deepEqual(d.log, [], 'may still become hold + turn'); d.up('a'); assert.deepEqual(d.log, ['key KEY_A_HOLD']);
   d.log.length = 0; d.down('a'); d.run(700); d.turn(1); d.up('a'); assert.deepEqual(d.log.filter(x => /key/.test(x)), []);
-  d.log.length = 0; d.down('b'); d.run(700); assert.deepEqual(d.log, ['key KEY_B_HOLD'], 'no turn action: at 0.6 s'); d.up('b'); d.run(400); assert.equal(d.log.length, 1);
+  d.log.length = 0; d.down('b'); d.run(700); assert.deepEqual(d.log, ['key KEY_B_HOLD'], 'no turn action: at 0.6 s'); d.up('b'); d.run(660); assert.equal(d.log.length, 1);
 });
 test('the other turn actions: zoom and seek send keys, the deck light changes, an empty one leaves the knob its normal job', () => {
   const d = deck({ more: { KEY_A_TURN: ['__tzoom'], KEY_B_TURN: ['__tdeck'], KEY_KNOB_TURN: [] } });
@@ -121,7 +121,7 @@ test('Ses ve parlaklık: press = volume, press = brightness, press = done; Bağl
   d.press('enc'); d.turn(1); assert.equal(d.ctx.sel, 5, 'the knob turns the screens again');
   d.press('enc'); d.turn(1); assert.equal(d.ctx.connCur, 1); assert.equal(d.ctx.sel, 5);
   d.press('enc'); d.turn(-1); assert.equal(d.ctx.sel, 4);
-  d.down('a'); d.turn(2); d.up('a'); d.run(300); d.turn(-1); assert.equal(d.ctx.sysSt.vol, 58); assert.equal(d.ctx.sel, 3, 'hold + turn does not leave the page in a mode');
+  d.down('a'); d.turn(2); d.up('a'); d.run(560); d.turn(-1); assert.equal(d.ctx.sysSt.vol, 58); assert.equal(d.ctx.sel, 3, 'hold + turn does not leave the page in a mode');
 });
 test('a page that is not in the list opens over the current item; a turn or a hold leaves it', () => {
   const d = deck(); d.ctx.items.splice(3, 3); d.ctx.sel = 1;
@@ -142,23 +142,45 @@ test('1.20.2: three presses toggle game mode once; one and two presses keep thei
   const T = { more: { KEY_KNOB_TPL: ['__game'] } }, gap = d => { d.press('enc'); d.run(60); };
   for (const [sel, knob] of [[0, []], [0, ['x']], [1, []], [3, []]]) {
     const d = deck({ ...T, knob }); d.ctx.sel = sel;
-    gap(d); gap(d); gap(d); d.run(600);
+    gap(d); gap(d); gap(d); d.run(860);
     assert.deepEqual(d.log, ['key KEY_KNOB_TPL'], 'screen ' + sel); assert.equal(d.ctx.panelOn, 0);
   }
-  const m = deck(T); m.ctx.sel = 3; gap(m); gap(m); m.run(500); assert.deepEqual(m.log, ['player']);
-  m.log.length = 0; m.press('enc'); m.run(400); assert.deepEqual(m.log, ['play_pause']);
+  const m = deck(T); m.ctx.sel = 3; gap(m); gap(m); m.run(760); assert.deepEqual(m.log, ['player']);
+  m.log.length = 0; m.press('enc'); m.run(660); assert.deepEqual(m.log, ['play_pause']);
   const a = deck(T); a.ctx.sel = 1; gap(a); gap(a); assert.equal(a.ctx.panelOn, 1, 'the panel does not wait');
-  a.run(400); gap(a); gap(a); gap(a); a.run(400); assert.deepEqual(a.log, [], 'inside the open panel presses switch volume / brightness');
+  a.run(660); gap(a); gap(a); gap(a); a.run(660); assert.deepEqual(a.log, [], 'inside the open panel presses switch volume / brightness');
   const s = deck(T); s.ctx.sel = 4; gap(s); gap(s); gap(s); assert.deepEqual(s.log, []); assert.equal(s.ctx.adjust, 0);
 });
 
 test('1.20.3: in the quick panel A and B run their assigned lists (press, double, hold); the panel stays open', () => {
   const d = deck({ a: ['__mic'], b: ['__next'], more: { KEY_B_DBL: ['__prev'], KEY_B_HOLD: ['__player'] } }); d.ctx.sel = 1;
-  d.press('enc'); d.press('enc'); d.run(400); assert.equal(d.ctx.panelOn, 1); d.log.length = 0;
-  d.press('b'); d.press('b'); d.run(400); assert.deepEqual(d.log, ['key KEY_B_DBL']);
-  d.log.length = 0; d.press('b'); d.run(400); assert.deepEqual(d.log, ['key KEY_B']);
+  d.press('enc'); d.press('enc'); d.run(660); assert.equal(d.ctx.panelOn, 1); d.log.length = 0;
+  d.press('b'); d.press('b'); d.run(660); assert.deepEqual(d.log, ['key KEY_B_DBL']);
+  d.log.length = 0; d.press('b'); d.run(660); assert.deepEqual(d.log, ['key KEY_B']);
   d.log.length = 0; d.press('a'); d.run(100); assert.deepEqual(d.log, ['key KEY_A']);
   d.log.length = 0; d.down('b'); d.run(700); d.up('b'); assert.deepEqual(d.log, ['key KEY_B_HOLD']);
   d.log.length = 0; d.down('a'); d.run(700); d.up('a'); assert.deepEqual(d.log, ['mute'], 'A has no hold list: mute');
   assert.equal(d.ctx.panelOn, 1); assert.equal(d.ctx.sel, 1);
+});
+
+test('1.21.0: hold + turn on "Müzik sesi" changes only the player; closed player: a note', () => {
+  const src = cut(ino, 'static void musicStep(', 'static void toggleMic()');
+  assert.match(src, /sysSt\.music >= 0/); assert.match(src, /musicPending = true; hudShow\(HUD_MUSIC\)/); assert.match(src, /" kapalı"/);
+  assert.match(cut(ino, 'static bool chordTurn(', 'static void doLaunch('), /if \(id == "__tmusic"\) \{ musicStep\(steps\); return true; \}/);
+  assert.match(ino, /if \(micOff\(\) != micWas\)/); assert.match(ui, /if \(micOff\(\)\) drawMicOff\(/);
+});
+
+test('1.21.1: the second press may come up to 0.5 s after the first', () => {
+  const d = deck({ b: ['__next'], more: { KEY_B_DBL: ['__prev'] } });
+  d.press('b'); d.run(330); d.press('b'); d.run(700); assert.deepEqual(d.log, ['key KEY_B_DBL'], 'slow double press');
+  d.log.length = 0; d.press('b'); d.run(560); d.press('b'); d.run(700); assert.deepEqual(d.log, ['key KEY_B', 'key KEY_B'], 'two single presses');
+});
+
+test('1.21.2: a double press works at every millisecond (unsigned time, like on the chip)', () => {
+  // same rule as keyPoll, with uint32 arithmetic; the start must never lie after "now"
+  const start = cut(ino, 'if (S.keyN[dbl]) p = ', ';').slice('if (S.keyN[dbl]) p = '.length);
+  const set = new Function('now', 'return (' + start + ') >>> 0'), waitOver = (now, p) => ((now - p) >>> 0) >= 500;
+  for (const now of [0, 1, 2, 1000, 1001, 4294967294]) if (now) assert.equal(waitOver(now, set(now)), false, 'fires at once at ' + now);
+  assert.equal(waitOver(1500, set(1000)), true);
+  assert.equal(((v => (v | 1) >>> 0)(1000) > 1000) && waitOver(1000, 1001), true, 'the old way did');
 });

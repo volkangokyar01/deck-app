@@ -308,6 +308,15 @@ static void drawStatusClock(int x0) {
   char b[8]; snprintf(b, sizeof b, "%02d:%02d", t.tm_hour, t.tm_min);
   text(b, x0 + 2, 7, FSB11, SC_TEXT);
 }
+// 1.21.0: the computer's microphone is muted: a red sign on every screen
+static const uint16_t BM_MIC[11] = { 0x038, 0x038, 0x038, 0x038, 0x0BA, 0x0BA, 0x082, 0x044, 0x038, 0x010, 0x07C };   // 9 x 11
+static bool sysLive();
+static bool micOff() { return sysLive() && sysSt.mic == 1; }
+static void drawMicOff(int cx) {
+  spr.fillSmoothRoundRect(cx - 9, 0, 19, 14, 4, SC_RED);
+  drawBm(BM_MIC, 9, 11, cx - 4, 2, WHITE);
+  spr.drawLine(cx - 5, 2, cx + 6, 13, SC_RED); spr.drawLine(cx - 6, 1, cx + 5, 12, WHITE); spr.drawLine(cx - 5, 1, cx + 6, 12, WHITE);
+}
 static void drawStatus(uint16_t dot, const char* link, int x0 = 2, bool home = false) {
   (void)dot;
   if (x0 >= 0) drawStatusClock(x0);            // home with the big clock: no second time here (x0 = -1)
@@ -320,6 +329,7 @@ static void drawStatus(uint16_t dot, const char* link, int x0 = 2, bool home = f
     else { pxUsb(264, 7, usb ? SC_TEXT : SC_DIM); if (!usb) pxSlash(264, 7, 6, SC_DIM); }
   }
   if (home) drawLinkIcons(linkIcon ? 250 : 270);   // home only
+  if (micOff()) drawMicOff(home ? (linkIcon ? 250 : 270) - 46 : 242);
   drawBattery();
 }
 
@@ -330,10 +340,10 @@ static uint8_t quickPage(const String& id) {
 static String quickPageName(uint8_t k) { return k == K_MEDIA ? "Medya" : k == K_SYS ? "Ses ve parlaklık" : "Bağlantılar"; }
 // 1.14.0: A / B can also toggle the microphone ("__mic") or the sound output, e.g. headphones ("__mute")
 enum : uint8_t { QA_NONE = 0, QA_MIC, QA_MUTE, QA_WAKE, QA_SCREEN, QA_OFF, QA_RESTART, QA_HOME, QA_QUICK,
-  QA_PLAY, QA_NEXT, QA_PREV, QA_PLAYER, QA_GAME, QA_HOST, QA_LOCK, QA_SHOT, QA_CLIP, QA_DESK };   // 1.20.0   // QA_WAKE 1.17.0, device actions 1.18.0
+  QA_PLAY, QA_NEXT, QA_PREV, QA_PLAYER, QA_GAME, QA_HOST, QA_LOCK, QA_SHOT, QA_CLIP, QA_DESK, QA_OUT };   // 1.20.0   // QA_WAKE 1.17.0, device actions 1.18.0
 static uint8_t quickToggle(const String& id) { return id == "__mic" ? QA_MIC : id == "__mute" ? QA_MUTE : id == "__wake" ? QA_WAKE : id == "__screen" ? QA_SCREEN : id == "__off" ? QA_OFF : id == "__restart" ? QA_RESTART : id == "__home" ? QA_HOME : id == "__quick" ? QA_QUICK
   : id == "__play" ? QA_PLAY : id == "__next" ? QA_NEXT : id == "__prev" ? QA_PREV : id == "__player" ? QA_PLAYER : id == "__game" ? QA_GAME : id == "__host" ? QA_HOST
-  : id == "__lock" ? QA_LOCK : id == "__shot" ? QA_SHOT : id == "__clip" ? QA_CLIP : id == "__desk" ? QA_DESK : QA_NONE; }
+  : id == "__lock" ? QA_LOCK : id == "__shot" ? QA_SHOT : id == "__clip" ? QA_CLIP : id == "__desk" ? QA_DESK : id == "__out" ? QA_OUT : QA_NONE; }
 static bool quickToggleOff(uint8_t t) { return t == QA_MIC ? sysSt.mic == 1 : t == QA_MUTE ? sysSt.mute : false; }
 static String quickToggleName(uint8_t t) {
   bool off = quickToggleOff(t);
@@ -343,7 +353,7 @@ static String quickToggleName(uint8_t t) {
   if (t == QA_RESTART) return "Yeniden başlat";
   if (t == QA_HOME) return "Ana sayfa";
   if (t == QA_QUICK) return "Hızlı panel";
-  static const char* NEW[] = { "Oynat / duraklat", "Sonraki şarkı", "Önceki şarkı", "Oynatıcı değiştir", "Oyun modu", "Bilgisayar değiştir", "Kilitle", "Ekran görüntüsü", "Son anı kaydet", "Masaüstü" };
+  static const char* NEW[] = { "Oynat / duraklat", "Sonraki şarkı", "Önceki şarkı", "Oynatıcı değiştir", "Oyun modu", "Bilgisayar değiştir", "Kilitle", "Ekran görüntüsü", "Son anı kaydet", "Masaüstü", "Ses çıkışı" };
   if (t >= QA_PLAY) return NEW[t - QA_PLAY];
   return t == QA_MIC ? (off ? "Mikrofon kapalı" : "Mikrofon") : (off ? "Ses kapalı" : "Sesi kapat");
 }
@@ -396,9 +406,9 @@ static void miniIcon(App* a, int cx, int cy, uint16_t bg = SC_PANEL) {
 
 /* ---------- 1.20.0: quick panel (volume, brightness, now playing) and the level note ---------- */
 uint8_t panelOn = 0; uint32_t panelAt = 0;         // 0 closed, 1 knob sets the volume, 2 brightness
-enum : uint8_t { HUD_NONE = 0, HUD_VOL, HUD_BRIGHT, HUD_DECK, HUD_NEXT, HUD_PREV };
-uint8_t hudKind = HUD_NONE; uint32_t hudAt = 0;
-static bool hudActive() { return hudKind && millis() - hudAt < 1400; }
+enum : uint8_t { HUD_NONE = 0, HUD_VOL, HUD_BRIGHT, HUD_DECK, HUD_NEXT, HUD_PREV, HUD_MUSIC, HUD_MIC, HUD_OUT };   // the last three 1.21.0
+uint8_t hudKind = HUD_NONE; uint32_t hudAt = 0; String hudText; bool outDirty = false;
+static bool hudActive() { return hudKind && millis() - hudAt < (hudKind >= HUD_MIC ? 2000u : 1400u); }
 static void hudShow(uint8_t k) { hudKind = k; hudAt = millis(); }
 
 /* ---------- home: two widget slots ---------- */
@@ -1141,18 +1151,27 @@ static void drawHud() {
   if (!hudActive()) return;
   const int x = 40, y = 50, w = 240, h = 70;
   spr.fillRoundRect(x - 3, y - 3, w + 6, h + 6, 14, SC_BG);
-  spr.fillRoundRect(x, y, w, h, 12, mix(SC_HL, SC_PANEL, .16f));
-  if (hudKind >= HUD_NEXT) {
+  spr.fillRoundRect(x, y, w, h, 12, mix(SC_TEXT, SC_BG, .35f)); spr.fillRoundRect(x + 2, y + 2, w - 4, h - 4, 10, SC_BG);
+  if (hudKind >= HUD_MIC) {                       // 1.21.0: big word: microphone off / on, the new sound output
+    bool mic = hudKind == HUD_MIC, off = mic && sysSt.mic == 1;
+    if (mic) gMic(x + 28, y + 35, off ? SC_RED : SC_GREEN, off); else gSpeaker(x + 26, y + 35, SC_HL, false, 70);
+    text(mic ? "Mikrofon" : "Ses çıkışı", x + 54, y + 18, FB14, SC_TEXT);
+    String s = mic ? String(off ? "KAPALI" : "AÇIK") : hudText;
+    UFont& f = textW(s, FB26) > w - 62 ? FB18 : FB26;
+    text(fit(s, w - 62, f), x + 54, y + 46, f, mic ? (off ? SC_RED : SC_GREEN) : SC_TEXT);
+    return;
+  }
+  if (hudKind == HUD_NEXT || hudKind == HUD_PREV) {
     bool nx = hudKind == HUD_NEXT;
     gSkip(x + 30, y + 35, 18, SC_HL, nx);
     text(nx ? "Sonraki şarkı" : "Önceki şarkı", x + 58, y + 26, FB18, SC_TEXT);
     text(fit(mediaLive() && media.title.length() ? media.title : String("Medya tuşu gönderildi"), w - 70, FSB12), x + 58, y + 48, FSB12, SC_SUB);
     return;
   }
-  bool vol = hudKind == HUD_VOL, deck = hudKind == HUD_DECK; int v = deck ? S.brightness : vol ? sysSt.vol : sysSt.bright;
+  bool mus = hudKind == HUD_MUSIC, vol = hudKind == HUD_VOL, deck = hudKind == HUD_DECK; int v = deck ? S.brightness : mus ? sysSt.music : vol ? sysSt.vol : sysSt.bright;
   bool live = deck || (sysLive() && v >= 0), muted = vol && live && sysSt.mute;
-  if (vol) gSpeaker(x + 26, y + 26, SC_HL, muted, live ? v : -1); else gSun(x + 24, y + 26, SC_HL);
-  text(muted ? "Ses (sessiz)" : vol ? "Ses" : deck ? "Cihaz ışığı" : "Parlaklık", x + 48, y + 26, FB18, muted ? SC_DIM : SC_TEXT);
+  if (vol || mus) gSpeaker(x + 26, y + 26, SC_HL, muted, live ? v : -1); else gSun(x + 24, y + 26, SC_HL);
+  text(mus ? fit(sysSt.musicName, 120, FB18) : String(muted ? "Ses (sessiz)" : vol ? "Ses" : deck ? "Cihaz ışığı" : "Parlaklık"), x + 48, y + 26, FB18, muted ? SC_DIM : SC_TEXT);
   text(live ? "%" + String(v) : String(keyFlash > 0 ? "+" : "-"), x + w - 14, y + 26, FB26, SC_TEXT, textdatum_t::middle_right);
   spr.fillRoundRect(x + 14, y + 49, w - 28, 8, 4, SC_LINE);
   if (live) spr.fillRoundRect(x + 14, y + 49, max(8, (w - 28) * constrain(v, 0, 100) / 100), 8, 4, muted ? SC_DIM : SC_HL);

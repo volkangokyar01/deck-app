@@ -434,7 +434,7 @@ struct MediaState {
   String artKey; uint16_t* art = nullptr; bool hasArt = false;
   float pos = -1, dur = -1; uint32_t posAt = 0, stamp = 0;
 } media;
-struct SysState { int vol = -1, bright = -1; bool mute = false; int mic = -1; uint32_t stamp = 0; } sysSt;   // mic: -1 unknown, 0 on, 1 muted
+struct SysState { int vol = -1, bright = -1; bool mute = false; int mic = -1, music = -1; String musicName; uint32_t stamp = 0; } sysSt;   // music (1.21.0): the player's own volume, -1 closed; mic: -1 unknown, 0 on, 1 muted
 String mediaTarget = "auto";
 
 /* ---------- new mail note, pushed by the desktop app ({"cmd":"mail"}, firmware 1.8.0) ---------- */

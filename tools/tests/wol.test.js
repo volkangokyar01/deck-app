@@ -32,7 +32,7 @@ test('the Windows setup script and IPC exist; the page offers the key and the ca
   assert.match(fs.readFileSync(path.join(root, 'app/preload.js'), 'utf8'), /wolSetup: \(\) => ipcRenderer\.invoke\('wol-setup'\)/);
   assert.match(fs.readFileSync(path.join(root, 'app/companion.js'), 'utf8'), /cmd: 'wol_add'/);
   const page = fs.readFileSync(path.join(root, 'web/body.html'), 'utf8');
-  assert.match(page, /const QUICK_ACTS = \[QA_QUICK, QA_MIC, QA_MUTE, QA_WAKE, /);
+  assert.match(page, /const QUICK_ACTS = \[QA_QUICK, QA_MIC, QA_MUTE, QA_OUT, QA_WAKE, /);
   assert.ok(page.includes('fold("cardWol","wake","Bilgisayarı uzaktan aç"'));
   assert.strictEqual((page.match(/"__mic","__mute","__wake"\]/g) || []).length, 3);
 });

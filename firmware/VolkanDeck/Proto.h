@@ -355,8 +355,13 @@ static void handleLine(char* buf, size_t len) {
       sysSt.vol = v.isNull() ? -1 : v.as<int>(); sysSt.bright = b.isNull() ? -1 : b.as<int>();
       sysSt.mute = doc["mute"] | false;
       JsonVariantConst mm = doc["micMute"]; sysSt.mic = mm.isNull() ? -1 : (mm.as<bool>() ? 1 : 0);
+      JsonVariantConst mu = doc["music"]; sysSt.music = mu.isNull() ? -1 : mu.as<int>(); sysSt.musicName = (const char*)(doc["musicName"] | "");
     }
     sysSt.stamp = now | 1; mediaDirty = true;
+  }
+  else if (!strcmp(cmd, "out")) {                // 1.21.0: the sound output was switched (or why not)
+    if (doc["ok"] | false) { hudText = (const char*)(doc["name"] | ""); hudShow(HUD_OUT); } else toast((const char*)(doc["name"] | ""), 2500);
+    mediaDirty = outDirty = true;
   }
   else if (!strcmp(cmd, "mail")) {               // new mail note, pushed by the desktop app; "ms":0 removes it
     uint32_t ms = constrain(doc["ms"] | 10000, 0, 120000);

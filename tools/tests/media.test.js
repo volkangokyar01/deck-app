@@ -93,3 +93,28 @@ test('AppleScript refusal and missing Windows session do not fall back to raw ke
   assert.equal((await win.control('play_pause', 'auto', { launch: 'music', launchPlayer: win.launchPlayer })).error, 'Oynatıcı hazır değil');
   assert.deepEqual(win.calls, []);
 });
+
+// 2026-12-26: the player's own volume and the sound output
+{
+  const { test } = require('node:test'), assert = require('node:assert/strict'), m = require('../../app/media'), fs = require('node:fs'), path = require('node:path');
+  test('music volume follows the shown player, Spotify when nothing plays', () => {
+    assert.deepEqual(m.musicTarget(null).procs, ['Spotify']);
+    assert.deepEqual(m.musicTarget({ player: 'ytmusic', native: false, app: 'Chrome' }), { id: 'ytmusic', name: 'Tarayıcı', procs: ['chrome'] });
+    assert.equal(m.musicTarget({ player: 'music' }).name, 'Apple Music');
+    assert.equal(m.musicTarget({ player: 'other', app: 'vlc' }).id, 'spotify');
+  });
+  test('sound output: short names, steps through the chosen ones that are connected', () => {
+    assert.equal(m.outputName('Kulaklıklar (2- Arctis Nova 7 Gen 2)'), 'Arctis Nova 7 Gen 2');
+    assert.equal(m.outputName('SteelSeries Sonar - Media (SteelSeries Sonar Virtual Audio Device)'), 'SteelSeries Sonar - Media');
+    const L = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B', current: true }, { id: 'c', name: 'C' }], P = [{ id: 'b', label: 'Kulaklık' }, { id: 'a', label: 'Hoparlör' }];
+    assert.equal(m.nextOutput(L, P).name, 'Hoparlör'); assert.equal(m.nextOutput(L, []).id, 'c');
+    assert.equal(m.nextOutput(L, [{ id: 'c', label: 'TV' }]).id, 'c', 'current is not a chosen one: go to the first');
+    assert.equal(m.nextOutput(L, [{ id: 'yok', label: 'x' }]), null);
+  });
+  test('the communications role (voice chat) is left alone; sys is sent without the volume page', () => {
+    const r = f => fs.readFileSync(path.join(__dirname, '../..', f), 'utf8');
+    assert.match(r('app/win-helper.ps1'), /foreach \(int role in new\[\] \{ 0, 1 \}\) ok &=/);
+    const c = r('app/companion.js'), p = c.slice(c.indexOf('async function pollSys()'), c.indexOf("deck.onPageVisible"));
+    assert.doesNotMatch(p, /pagesOn\(\)/);
+  });
+}

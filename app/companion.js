@@ -526,14 +526,25 @@
   }
   const sysCadence = () => ['system', 'media', 'quick'].includes(deckPage) ? 1000 : 2000;
   const controlBusy = () => controlling > 0 && performance.now() - controlAt < 3000;
+  // 2026-12-26: "none" (the default) opens the player used last, else Spotify (Mac: Apple Music); "off" opens nothing.
+  // A browser is not remembered: its last tab may have been any video.
+  let usedPlayer = ''; try { usedPlayer = localStorage.getItem('gamedeck.player') || ''; } catch (e) {}
+  function idlePlayer() {
+    const l = cfg.pages?.media?.launch || 'none';
+    return l === 'off' ? 'none' : l !== 'none' ? l : usedPlayer || (HOST === 'mac' ? 'music' : 'spotify');
+  }
+  function rememberPlayer(m) {
+    if (!m.playing || m.player === usedPlayer || !(['spotify', 'music'].includes(m.player) || m.name === 'YouTube Music')) return;
+    usedPlayer = m.player; try { localStorage.setItem('gamedeck.player', usedPlayer); } catch (e) {}
+  }
   async function pollMedia() {
     if (!hostReady() || !(pagesOn().media || deckPage === 'quick') || controlBusy()) return;
     const link = writer, revision = mediaRevision, generation = artGeneration, started = performance.now();
-    const st = await deck.hostState({ target: mediaTarget, launch: cfg.pages?.media?.launch, media: true, sys: false });
+    const st = await deck.hostState({ target: mediaTarget, launch: idlePlayer(), media: true, sys: false });
     // A button press or reconnect makes this answer stale.
     if (writer !== link || revision !== mediaRevision || generation !== artGeneration || controlBusy() || !hostReady() || !st?.media) return;
     await sendRaw({ cmd: 'media', ...st.media }, () => revision === mediaRevision);
-    Object.assign(hostDemo.media, st.media); hostDemo.at = performance.now();
+    Object.assign(hostDemo.media, st.media); hostDemo.at = performance.now(); rememberPlayer(st.media);
     const key = st.media.artKey || '';
     if (hostDemo.artKey !== key) { hostDemo.art = null; hostDemo.artKey = key; }
     if (key !== wantArtKey) { wantArtKey = key; wantArtAt = started; }
@@ -562,12 +573,13 @@
     } catch (e) { console.error('Kapak', e); } finally { artBusy = false; }
   }
   async function pollSys() {
-    if (!hostReady() || !(pagesOn().sys || deckPage === 'quick')) return;
+    // 2026-12-26: also with the Ses ve parlaklık page switched off; the microphone sign, the keys and the quick panel need it
+    if (!hostReady()) return;
     const link = writer;
-    const st = await deck.hostState({ target: mediaTarget, media: false, sys: true });
+    const st = await deck.hostState({ target: mediaTarget, media: false, sys: true, music: Object.values(cfg.keys || {}).some(l => l?.includes?.('__tmusic')) });
     if (writer !== link || !hostReady() || !st?.sys) return;
     if (st.sys.vol != null) Object.assign(hostDemo.sys, { vol: st.sys.vol, mute: !!st.sys.mute, bright: st.sys.bright ?? hostDemo.sys.bright, micMute: st.sys.micMute ?? null });
-    await sendRaw({ cmd: 'sys', vol: st.sys.vol, mute: !!st.sys.mute, bright: st.sys.bright, micMute: st.sys.micMute ?? null });
+    await sendRaw({ cmd: 'sys', vol: st.sys.vol, mute: !!st.sys.mute, bright: st.sys.bright, micMute: st.sys.micMute ?? null, ...('music' in st.sys ? { music: st.sys.music, musicName: st.sys.musicName } : {}) });
   }
   deck.onPageVisible?.(v => window.onPageVisible?.(v));
   window.onDeckSelect = id => {
@@ -581,7 +593,7 @@
     if (m.action === 'select') { log('rx', '← oynatıcı: ' + mediaTarget); runMedia(); return; }
     controlling++; controlAt = performance.now();
     try {
-      const r = await deck.mediaControl(m.action, mediaTarget, { launch: cfg.pages.media.launch });
+      const r = await deck.mediaControl(m.action, mediaTarget, { launch: idlePlayer() });
       if (!r || !r.ok) log('er', '  medya: ' + (r && r.error || 'hata'));
     } catch (e) { log('er', '  medya: ' + e.message); }
     finally {
@@ -592,8 +604,20 @@
   };
   // volume / brightness changes arrive every ~60 ms while the knob turns: keep only the newest, one call at a time
   let sysPending = null, sysBusy = false;
+  let outputBusy = false;
+  async function switchOutput() {
+    if (outputBusy) return;
+    outputBusy = true;
+    try {
+      const r = await deck.audioOutputNext(window.deckOutputs?.() || []);
+      if (!r?.ok) log('er', '  ses çıkışı: ' + (r?.error || 'hata'));
+      await sendRaw({ cmd: 'out', ok: !!r?.ok, name: r?.ok ? r.name : r?.error || 'Ses çıkışı değişmedi' });
+      runSys();
+    } finally { outputBusy = false; }
+  }
   window.onDeckSys = async m => {
-    sysPending = { ...(sysPending || {}), ...(m.vol != null ? { vol: m.vol } : {}), ...(m.mute != null ? { mute: m.mute } : {}), ...(m.micMute != null ? { micMute: m.micMute } : {}), ...(m.bright != null ? { bright: m.bright } : {}) };
+    if (m.output != null) return switchOutput();
+    sysPending = { ...(sysPending || {}), ...(m.vol != null ? { vol: m.vol } : {}), ...(m.mute != null ? { mute: m.mute } : {}), ...(m.micMute != null ? { micMute: m.micMute } : {}), ...(m.bright != null ? { bright: m.bright } : {}), ...(m.music != null ? { music: m.music } : {}) };
     if (sysBusy) return;
     sysBusy = true;
     try { while (sysPending) { const p = sysPending; sysPending = null; await deck.sysSet(p); } }
