@@ -63,9 +63,30 @@ test('BLE port (2026-10-10): a hung write or connect times out instead of blocki
 
 test('companion: fast Bluetooth retries after a drop, watchdog asks hello after 10 s of silence, a stuck try is reset', () => {
   const comp = fs.readFileSync(path.join(__dirname, '../../app/companion.js'), 'utf8');
-  assert.match(comp, /window\.onBleDropped = \(\) => \{ bleFails = 0; bleTriedAt = 0; bleFastUntil = Date\.now\(\) \+ 180e3; \};/);
+  assert.match(comp, /window\.onBleDropped = \(\) => \{ bleFails = 0; bleTriedAt = 0; bleFastUntil = Date\.now\(\) \+ 180e3; bleQuick = true; setTimeout\(\(\) => deck\.connectNow\?\.\(\), 0\); \};/);
   assert.match(comp, /const bleWait = Date\.now\(\) < bleFastUntil \? 4e3 :/);
   assert.match(comp, /Date\.now\(\) - lastRxAt < 10e3\) return;/);
   assert.match(comp, /if \(\(connecting && Date\.now\(\) - connectingAt > 120e3\) \|\| runOld\)/);
   assert.match(body, /setTimeout\(\(\)=>\{ if\(pending\.has\(id\)\)\{ pending\.delete\(id\); rejFn\(new Error\("Cihaz yanıt vermedi"\)\); \} \},timeout\);\n  const w=withWrite/, 'send() times out even when the write hangs');
+});
+
+test('BLE port (2026-12-26): only every 8th piece and the last one wait for an answer', async () => {
+  const d = fakeDevice(), kinds = [];
+  const out = [], push = k => async b => { kinds.push(k); out.push(Buffer.from(b).toString()); };
+  const rx = { writeValueWithResponse: push('A'), writeValueWithoutResponse: push('-') };
+  const s = src.replace('rx=await bleWithin(svc.getCharacteristic(VD_RX),5000,"yazma kanalı");', 'rx=__rx;');
+  const ctx = vm.createContext({ __rx: rx, navigator: { bluetooth: { requestDevice: async () => d.dev } },
+    ReadableStream, WritableStream, Uint8Array, TextDecoder, setTimeout, clearTimeout, window: {} });
+  vm.runInContext(s + ';this.open=openBlePort;', ctx);
+  const p = await ctx.open(), w = p.writable.getWriter(), text = 'y'.repeat(199) + '\n';
+  await w.write(new TextEncoder().encode(text));
+  assert.equal(kinds.join(''), '-------A-A'); assert.equal(out.join(''), text);
+  kinds.length = 0; await w.write(new TextEncoder().encode('{}\n')); assert.equal(kinds.join(''), 'A');
+});
+
+test('companion (2026-12-26): the cable is noticed at once, a restarting deck gets time to come back on USB', () => {
+  const comp = fs.readFileSync(path.join(__dirname, '../../app/companion.js'), 'utf8'), main = fs.readFileSync(path.join(__dirname, '../../app/main.js'), 'utf8');
+  assert.match(comp, /addEventListener\?\.\('connect'[^\n]*deck\.connectNow/);
+  assert.match(comp, /!port && !connecting && !busy\) \{ bleTriedAt = 0; deck\.connectNow\?\.\(\); \} \}, 2500\)/);
+  assert.match(main, /ipcMain\.on\('connect-now', autoConnect\)/);
 });

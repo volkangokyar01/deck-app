@@ -6,7 +6,7 @@ LGFX lcd;
 LGFX_Sprite spr(&lcd);
 
 constexpr uint16_t C(uint32_t h) { return (((h >> 16) & 0xF8) << 8) | (((h >> 8) & 0xFC) << 3) | ((h & 0xFF) >> 3); }
-uint16_t SC_BG = C(0x000000), SC_PANEL = C(0x0F1012), SC_LINE = C(0x222326), SC_TEXT = C(0xF2F3F5),
+uint16_t SC_BG = C(0x000000), SC_PANEL = C(0x000000), SC_LINE = C(0x222326), SC_TEXT = C(0xF2F3F5),
          SC_SUB = C(0x8E9199), SC_DIM = C(0x4A4C52), SC_HL = C(0xF2A93B), SC_RED = C(0xF06A6A),
          SC_ACC = C(0x7D9BFF), ICON_BG = C(0x18191C), SC_GREEN = C(0x3DD68C), SC_SUN = C(0xF2C94C), SC_RAIN = C(0x5AB0FF);
 const uint16_t HOME_COL = C(0x3B6CF6), WHITE = 0xFFFF, INK = C(0x17181B);
@@ -16,9 +16,9 @@ bool homeFrameShown = false;   // LCD contains a complete home animation frame
 
 void applyTheme(bool light) {
   lightTheme = light;
-  SC_BG = C(light ? 0xFAF8F3 : 0x000000); SC_PANEL = C(light ? 0xECE8E0 : 0x0F1012);
-  SC_LINE = C(light ? 0xD9D4CA : 0x222326); ICON_BG = C(light ? 0xE2DDD3 : 0x18191C);
-  SC_TEXT = C(light ? 0x17181B : 0xF2F3F5); SC_SUB = C(light ? 0x5C5F66 : 0x8E9199); SC_DIM = C(light ? 0xA29F98 : 0x4A4C52);
+  SC_BG = C(light ? 0xFFFFFF : 0x000000); SC_PANEL = C(light ? 0xFFFFFF : 0x000000);
+  SC_LINE = C(light ? 0xDCDEE3 : 0x222326); ICON_BG = C(light ? 0xECEDF0 : 0x18191C);
+  SC_TEXT = C(light ? 0x17181B : 0xF2F3F5); SC_SUB = C(light ? 0x4A4D54 : 0x8E9199); SC_DIM = C(light ? 0x8A8D94 : 0x4A4C52);
   SC_HL = C(light ? 0xD4850A : 0xF2A93B); SC_RED = C(light ? 0xD64545 : 0xF06A6A); SC_ACC = C(light ? 0x3B5BDB : 0x7D9BFF);
   SC_GREEN = C(light ? 0x1E9E5A : 0x3DD68C); SC_SUN = C(light ? 0xC08A00 : 0xF2C94C); SC_RAIN = C(light ? 0x2B7FD9 : 0x5AB0FF);
 }
@@ -39,13 +39,13 @@ static uint16_t onColor(uint16_t c) {
 }
 
 struct UFont { lgfx::PointerWrapper pw; lgfx::VLWfont vf; void load(const uint8_t* a, size_t n) { pw.set(a, n); vf.loadFont(&pw); } };
-UFont FM9, FM10, FM16, FSB11, FSB12, FB10, FB11, FB18, FB26, FN36;
+UFont FM9, FM10, FM16, FSB11, FSB12, FB10, FB11, FB14, FB18, FB26, FN36, FN58;
 
 static void fontsBegin() {
   FM9.load(fM9, sizeof(fM9)); FM10.load(fM10, sizeof(fM10)); FM16.load(fM16, sizeof(fM16));
   FSB11.load(fSB11, sizeof(fSB11)); FSB12.load(fSB12, sizeof(fSB12));
-  FB10.load(fB10, sizeof(fB10)); FB11.load(fB11, sizeof(fB11)); FB18.load(fB18, sizeof(fB18)); FB26.load(fB26, sizeof(fB26));
-  FN36.load(fN36, sizeof(fN36));
+  FB10.load(fB10, sizeof(fB10)); FB11.load(fB11, sizeof(fB11)); FB14.load(fB14, sizeof(fB14)); FB18.load(fB18, sizeof(fB18)); FB26.load(fB26, sizeof(fB26));
+  FN36.load(fN36, sizeof(fN36)); FN58.load(fN58, sizeof(fN58));
 }
 
 static uint16_t mix(uint16_t a, uint16_t b, float t) {   // t = weight of a
@@ -117,37 +117,58 @@ static void drawPix(const uint16_t* pix, int N, int cx, int cy, int size, float 
   }
 }
 
-enum ItemKind : uint8_t { K_HOME = 0, K_MEDIA, K_SYS, K_APP, K_WIDGETS, K_CONN, K_MENU };
+enum ItemKind : uint8_t { K_HOME = 0, K_MEDIA, K_SYS, K_APP, K_WIDGETS, K_CONN };
 struct Item { bool home; App* app; uint8_t kind; };
 std::vector<Item> items;
-// Medya, Ses ve parlaklık and Bağlantılar live in one "Menü" item (1.9.4): the wheel holds home, cards and
-// apps; the menu sits last, one step back from home. subPage = the page open inside the menu (0 = the list).
+// 1.20.0: one list in the order chosen in the desktop app (S.wheel). "__home" marks the place of home: entries before it
+// are reached by turning left, entries after it by turning right; without it home comes first. The old
+// "Menü" item is gone. subPage = a page opened by a key although it is not in the list, shown over items[sel].
 uint8_t subPage = 0;
-// One knob step from item i (dir +1 right, -1 left). The menu (always the last item) is reached only by
-// turning left on the first item (home) and left from it stays there; right past the last app goes home.
+int sel = 0;                                       // item on screen
+static uint8_t shownKind() { return subPage ? subPage : items.empty() ? (uint8_t)K_APP : items[sel].kind; }
+static bool homeShown() { return !items.empty() && !subPage && items[sel].home; }
+static int homeIndex() { for (int i = 0; i < (int)items.size(); i++) if (items[i].home) return i; return 0; }
+// One knob step from item i (dir +1 right, -1 left). The list has ends: no jump from the last item to home (1.13.9).
 static int wheelStep(int i, int dir) {
-  int n = items.size(); if (n < 2) return i;
-  bool hasMenu = items[n - 1].kind == K_MENU;
-  int last = hasMenu ? n - 2 : n - 1;              // last item of the normal ring
-  if (hasMenu && i == n - 1) return dir > 0 ? 0 : i;   // left on the menu: stay (1.10.0)
-  // 1.13.9: the list has ends. Right on the last app stays there (no jump to home); left on home opens the menu.
-  if (dir < 0) return i > 0 ? i - 1 : (hasMenu ? n - 1 : i);
-  return i < last ? i + 1 : i;
+  int n = items.size();
+  return constrain(i + dir, 0, max(0, n - 1));
 }
 
+static void addItem(const String& id) {
+  if (id == "__home") {
+    for (auto& it : items) if (it.home) return;
+    if (S.homeOn) items.push_back({ true, nullptr, K_HOME });
+    return;
+  }
+  uint8_t k = id == "__widgets" ? K_WIDGETS : id == "__media" ? K_MEDIA : id == "__system" ? K_SYS : id == "__connections" ? K_CONN : K_APP;
+  if (k == K_APP) {
+    for (auto& a : S.apps) {
+      if (a.id != id || !a.inWheel) continue;
+      for (auto& it : items) if (it.app == &a) return;
+      items.push_back({ false, &a, K_APP }); return;
+    }
+    return;
+  }
+  if (!(k == K_WIDGETS ? S.widgetsOn : k == K_MEDIA ? S.mediaOn : k == K_SYS ? S.sysOn : S.connOn)) return;
+  for (auto& it : items) if (it.kind == k) return;
+  items.push_back({ false, nullptr, k });
+}
 static void buildItems() {
   items.clear();
-  if (S.homeOn) items.push_back({ true, nullptr, K_HOME });
-  if (S.widgetsOn) items.push_back({ false, nullptr, K_WIDGETS });
-  for (auto& a : S.apps) if (a.inWheel) items.push_back({ false, &a, K_APP });
-  if (S.mediaOn || S.sysOn || S.connOn) items.push_back({ false, nullptr, K_MENU });
+  bool placed = false;
+  for (auto& id : S.wheel) if (id == "__home") placed = true;
+  if (!placed) addItem("__home");
+  for (auto& id : S.wheel) addItem(id);
+  for (const char* id : { "__widgets", "__media", "__system", "__connections" }) addItem(id);   // not in the order yet
+  for (auto& a : S.apps) addItem(a.id);
+  if (items.empty()) items.push_back({ true, nullptr, K_HOME });   // never an empty device
   subPage = 0;
 }
 static String itemId(const Item& it) {
-  switch (it.kind) { case K_HOME: return "home"; case K_MEDIA: return "media"; case K_SYS: return "system"; case K_WIDGETS: return "widgets"; case K_CONN: return "connections"; case K_MENU: return "menu"; default: return it.app->id; }
+  switch (it.kind) { case K_HOME: return "home"; case K_MEDIA: return "media"; case K_SYS: return "system"; case K_WIDGETS: return "widgets"; case K_CONN: return "connections"; default: return it.app->id; }
 }
 
-const uint16_t MEDIA_COL = C(0xE0457B), SYS_COL = C(0x0EA5A4), WIDG_COL = C(0x8B5CF6), CONN_COL = C(0x2563EB), MENU_COL = C(0x475569);
+const uint16_t MEDIA_COL = C(0xE0457B), SYS_COL = C(0x0EA5A4), WIDG_COL = C(0x8B5CF6), CONN_COL = C(0x2563EB);
 // Wi-Fi fan, about 18 x 13
 static void gWifi(int cx, int cy, uint16_t c) {
   spr.drawArc(cx, cy + 6, 13, 11, 225, 315, c); spr.drawArc(cx, cy + 6, 8, 6, 225, 315, c); spr.fillSmoothCircle(cx, cy + 5, 2, c);
@@ -160,13 +181,6 @@ static void gBt(int cx, int cy, int h, uint16_t c, float w = 1.6f) {
   spr.drawWideLine(cx + q, cy - q, cx - q, cy + q, w, c);
 }
 static void bubble(bool home, App* a, int x, int y, int r, float alpha, uint8_t kind = 255) {
-  if (kind == K_MENU) {                      // 2 x 2 tiles
-    uint16_t fill = mix(MENU_COL, SC_BG, alpha), fg = mix(onColor(MENU_COL), SC_BG, alpha);
-    spr.fillSmoothCircle(x, y, r, fill);
-    int t = r >= 25 ? 9 : r >= 15 ? 6 : 3, g = r >= 25 ? 3 : 2;
-    for (int i = 0; i < 4; i++) spr.fillRoundRect(x - t - g / 2 + (i & 1) * (t + g), y - t - g / 2 + (i >> 1) * (t + g), t, t, t > 4 ? 2 : 1, fg);
-    return;
-  }
   if (kind == K_CONN) {
     uint16_t fill = mix(CONN_COL, SC_BG, alpha);
     spr.fillSmoothCircle(x, y, r, fill);
@@ -200,7 +214,7 @@ static void bubble(bool home, App* a, int x, int y, int r, float alpha, uint8_t 
 }
 
 /* ---------- state shared with main ---------- */
-int sel = 0;
+
 float launchP = -1;           // 0..1 while launching
 String toastMsg; uint32_t toastUntil = 0;
 uint8_t batPct = 0; bool charging = false, extPower = false;
@@ -294,28 +308,32 @@ static void drawStatusClock(int x0) {
   char b[8]; snprintf(b, sizeof b, "%02d:%02d", t.tm_hour, t.tm_min);
   text(b, x0 + 2, 7, FSB11, SC_TEXT);
 }
-static void drawStatus(uint16_t dot, const char* link, int x0 = 2) {
+static void drawStatus(uint16_t dot, const char* link, int x0 = 2, bool home = false) {
   (void)dot;
-  drawStatusClock(x0);                         // 1.15.2: the time on every screen, the page number is gone
+  if (x0 >= 0) drawStatusClock(x0);            // home with the big clock: no second time here (x0 = -1)
+  // 1.15.2: the time on every screen, the page number is gone
   // Link (1.13.2): a symbol instead of "usb" / "ble". Home already shows Bluetooth's state, so a BLE link adds nothing there.
   bool usb = !strcmp(link, "usb"), ble = !strcmp(link, "ble");
-  bool linkIcon = !(x0 > 2 && ble);
+  bool linkIcon = !(home && ble);
   if (linkIcon) {
     if (ble) pxBt(264, 7, C(0x60A5FA));
     else { pxUsb(264, 7, usb ? SC_TEXT : SC_DIM); if (!usb) pxSlash(264, 7, 6, SC_DIM); }
   }
-  if (x0 > 2) drawLinkIcons(linkIcon ? 250 : 270);   // home only
+  if (home) drawLinkIcons(linkIcon ? 250 : 270);   // home only
   drawBattery();
 }
 
-// A / B can open an app or a menu page (1.9.6): "__media", "__system", "__connections"
+// A / B can open an app or a page (1.9.6): "__media", "__system", "__connections"
 static uint8_t quickPage(const String& id) {
   return id == "__media" ? K_MEDIA : id == "__system" ? K_SYS : id == "__connections" ? K_CONN : 0;
 }
 static String quickPageName(uint8_t k) { return k == K_MEDIA ? "Medya" : k == K_SYS ? "Ses ve parlaklık" : "Bağlantılar"; }
 // 1.14.0: A / B can also toggle the microphone ("__mic") or the sound output, e.g. headphones ("__mute")
-enum : uint8_t { QA_NONE = 0, QA_MIC, QA_MUTE, QA_WAKE, QA_SCREEN, QA_OFF, QA_RESTART, QA_HOME };   // QA_WAKE 1.17.0, device actions 1.18.0
-static uint8_t quickToggle(const String& id) { return id == "__mic" ? QA_MIC : id == "__mute" ? QA_MUTE : id == "__wake" ? QA_WAKE : id == "__screen" ? QA_SCREEN : id == "__off" ? QA_OFF : id == "__restart" ? QA_RESTART : id == "__home" ? QA_HOME : QA_NONE; }
+enum : uint8_t { QA_NONE = 0, QA_MIC, QA_MUTE, QA_WAKE, QA_SCREEN, QA_OFF, QA_RESTART, QA_HOME, QA_QUICK,
+  QA_PLAY, QA_NEXT, QA_PREV, QA_PLAYER, QA_GAME, QA_HOST, QA_LOCK, QA_SHOT, QA_CLIP, QA_DESK };   // 1.20.0   // QA_WAKE 1.17.0, device actions 1.18.0
+static uint8_t quickToggle(const String& id) { return id == "__mic" ? QA_MIC : id == "__mute" ? QA_MUTE : id == "__wake" ? QA_WAKE : id == "__screen" ? QA_SCREEN : id == "__off" ? QA_OFF : id == "__restart" ? QA_RESTART : id == "__home" ? QA_HOME : id == "__quick" ? QA_QUICK
+  : id == "__play" ? QA_PLAY : id == "__next" ? QA_NEXT : id == "__prev" ? QA_PREV : id == "__player" ? QA_PLAYER : id == "__game" ? QA_GAME : id == "__host" ? QA_HOST
+  : id == "__lock" ? QA_LOCK : id == "__shot" ? QA_SHOT : id == "__clip" ? QA_CLIP : id == "__desk" ? QA_DESK : QA_NONE; }
 static bool quickToggleOff(uint8_t t) { return t == QA_MIC ? sysSt.mic == 1 : t == QA_MUTE ? sysSt.mute : false; }
 static String quickToggleName(uint8_t t) {
   bool off = quickToggleOff(t);
@@ -324,50 +342,15 @@ static String quickToggleName(uint8_t t) {
   if (t == QA_OFF) return "Cihazı kapat";
   if (t == QA_RESTART) return "Yeniden başlat";
   if (t == QA_HOME) return "Ana sayfa";
+  if (t == QA_QUICK) return "Hızlı panel";
+  static const char* NEW[] = { "Oynat / duraklat", "Sonraki şarkı", "Önceki şarkı", "Oynatıcı değiştir", "Oyun modu", "Bilgisayar değiştir", "Kilitle", "Ekran görüntüsü", "Son anı kaydet", "Masaüstü" };
+  if (t >= QA_PLAY) return NEW[t - QA_PLAY];
   return t == QA_MIC ? (off ? "Mikrofon kapalı" : "Mikrofon") : (off ? "Ses kapalı" : "Sesi kapat");
 }
-// round badge (r 7 on home, 10 on app screens): teal while on, red while muted; small mic / speaker glyph
-static void quickToggleIcon(uint8_t t, int cx, int cy, int r) {
-  bool off = quickToggleOff(t);
-  uint16_t bg = t == QA_WAKE ? C(0x16A34A) : t >= QA_SCREEN ? C(0x64748B) : off ? SC_RED : SYS_COL, fg = onColor(bg);
-  spr.fillSmoothCircle(cx, cy, r, bg);
-  if (t == QA_SCREEN) { spr.drawRoundRect(cx - 5, cy - 4, 11, 7, 1, fg); spr.drawFastHLine(cx - 2, cy + 4, 5, fg); return; }
-  if (t == QA_RESTART) { spr.drawArc(cx, cy, 5, 4, 60, 360, fg); spr.fillTriangle(cx + 1, cy - 7, cx + 5, cy - 4, cx + 1, cy - 2, fg); return; }
-  if (t == QA_HOME) { spr.fillTriangle(cx, cy - 5, cx - 5, cy, cx + 5, cy, fg); spr.fillRect(cx - 3, cy, 7, 4, fg); return; }
-  if (t == QA_WAKE || t == QA_OFF) {                // power symbol
-    spr.drawArc(cx, cy + 1, 5, 4, 300, 240, fg);
-    spr.drawWideLine(cx, cy - 5, cx, cy, 1.4f, fg);
-    return;
-  }
-  if (t == QA_MIC) {
-    spr.fillRoundRect(cx - 2, cy - 5, 5, 7, 2, fg);
-    spr.drawArc(cx, cy - 1, 4, 4, 0, 180, fg);
-    spr.drawFastVLine(cx, cy + 3, 2, fg); spr.drawFastHLine(cx - 2, cy + 5, 5, fg);
-  } else {
-    spr.fillRect(cx - 5, cy - 2, 3, 5, fg);
-    spr.fillTriangle(cx - 3, cy, cx + 1, cy - 4, cx + 1, cy + 4, fg);
-    if (!off) spr.drawArc(cx + 1, cy, 4, 4, -45, 45, fg);
-  }
-  if (off) spr.drawWideLine(cx - 5, cy - 5, cx + 5, cy + 5, 1.3f, fg);
-}
-static void drawQuickSlots() {
-  const String* q[2] = { &S.quickA, &S.quickB };
-  for (int i = 0; i < 2; i++) {
-    int x = i ? 161 : 2;
-    spr.fillRoundRect(x, 142, 157, 26, 6, SC_PANEL);
-    text(i ? "B" : "A", x + 8, 155, FB11, SC_DIM);
-    App* a = appById(*q[i]); uint8_t pg = quickPage(*q[i]);
-    if (a) { bubble(false, a, x + 28, 155, 10, 1); text(fit(a->name, 108, FSB12), x + 43, 155, FSB12, SC_TEXT); }
-    else if (pg) { bubble(false, nullptr, x + 28, 155, 10, 1, pg); text(fit(quickPageName(pg), 108, FSB12), x + 43, 155, FSB12, SC_TEXT); }
-    else if (uint8_t t = quickToggle(*q[i])) { quickToggleIcon(t, x + 28, 155, 10); text(fit(quickToggleName(t), 108, FSB12), x + 43, 155, FSB12, quickToggleOff(t) ? SC_RED : SC_TEXT); }
-    else text("Atanmadı", x + 24, 155, FSB12, SC_DIM);
-    if (S.keyN[i] > 1) text("+" + String(S.keyN[i] - 1), x + 151, 155, FB11, SC_DIM, textdatum_t::middle_right);
-  }
-}
-
 static String itemName(const Item& i) {
-  switch (i.kind) { case K_HOME: return "Ana sayfa"; case K_MEDIA: return "Medya"; case K_SYS: return "Ses ve parlaklık"; case K_WIDGETS: return "Widgetlar"; case K_CONN: return "Bağlantılar"; case K_MENU: return "Menü"; default: return i.app->name; }
+  switch (i.kind) { case K_HOME: return "Ana sayfa"; case K_MEDIA: return "Medya"; case K_SYS: return "Ses ve parlaklık"; case K_WIDGETS: return "Widgetlar"; case K_CONN: return "Bağlantılar"; default: return i.app->name; }
 }
+static void drawKeyStrip(uint8_t page);
 static void drawAppView() {
   int n = items.size();
   Item& it = items[sel];
@@ -384,8 +367,8 @@ static void drawAppView() {
   uint16_t col = it.app->color;
   if (launchP >= 0) spr.fillArc(160, 56, 37, 40, -90, -90 + 360 * launchP, col);
   text(fit(it.app->name, 296, FB18), 160, 107, FB18, SC_TEXT, textdatum_t::middle_center);   // below the side names, so it can use the full width
-  text(launchP >= 0 ? String("Açılıyor…") : String("çevir: gez  ·  bas: aç"), 160, 126, FM10, launchP >= 0 ? col : SC_SUB, textdatum_t::middle_center);
-  drawQuickSlots();
+  text(launchP >= 0 ? String("Açılıyor…") : String(S.keyN[KEY_KNOB_DBL] && S.keys[KEY_KNOB_DBL][0] == "__quick" ? "bas: aç  ·  çift bas: ses ve parlaklık" : "çevir: gez  ·  bas: aç"), 160, 126, FM10, launchP >= 0 ? col : SC_SUB, textdatum_t::middle_center);
+  drawKeyStrip(K_APP);
 }
 
 /* ---------- small 14 px app icon (box-filtered from the 64 / 40 px image) ---------- */
@@ -410,6 +393,13 @@ static void miniIcon(App* a, int cx, int cy, uint16_t bg = SC_PANEL) {
     blendMask(lineIcon(a->icon)->a11, 15, cx, cy, onColor(a->color), a->color);
   }
 }
+
+/* ---------- 1.20.0: quick panel (volume, brightness, now playing) and the level note ---------- */
+uint8_t panelOn = 0; uint32_t panelAt = 0;         // 0 closed, 1 knob sets the volume, 2 brightness
+enum : uint8_t { HUD_NONE = 0, HUD_VOL, HUD_BRIGHT, HUD_DECK, HUD_NEXT, HUD_PREV };
+uint8_t hudKind = HUD_NONE; uint32_t hudAt = 0;
+static bool hudActive() { return hudKind && millis() - hudAt < 1400; }
+static void hudShow(uint8_t k) { hudKind = k; hudAt = millis(); }
 
 /* ---------- home: two widget slots ---------- */
 static bool companionOn();
@@ -463,8 +453,8 @@ static void drawPcCard(int x, int y, int w, int h, bool gpu) {
   String right;
   if (ok && !isnan(p.power)) right = String((int)roundf(p.power)) + " W";
   if (S.showLoad && hasT && hasL) right += (right.length() ? "  ·  %" : "%") + String((int)roundf(p.load));
-  text(gpu ? "GPU" : "CPU", x + 8, y + 9, FB10, SC_SUB);
-  if (right.length()) text(right, x + w - 8, y + 9, FSB11, SC_SUB, textdatum_t::middle_right);
+  text(gpu ? "GPU" : "CPU", x + 8, y + 9, FB10, SC_TEXT);
+  if (right.length()) text(right, x + w - 8, y + 9, FSB11, SC_TEXT, textdatum_t::middle_right);
   // second line: name on the left, details on the right (gpu fan + VRAM, cpu clock)
   String extra;
   if (ok) {
@@ -568,8 +558,8 @@ static void drawWeatherCard(int x, int y, int w, int h) {
   spr.fillRoundRect(x, y, w, h, 8, SC_PANEL);
   String city = st.wx.city.length() ? st.wx.city : S.wxCity.length() ? S.wxCity : String("Hava durumu");
   String rain = ok && !isnan(st.wx.rain) ? "yağış %" + String((int)roundf(st.wx.rain)) : String("yağış -");
-  text(rain, x + w - 8, y + 9, FSB11, SC_SUB, textdatum_t::middle_right);
-  text(fit(city, w - 24 - textW(rain, FSB11), FB10), x + 8, y + 9, FB10, SC_SUB);
+  text(rain, x + w - 8, y + 9, FSB11, SC_TEXT, textdatum_t::middle_right);
+  text(fit(city, w - 24 - textW(rain, FSB11), FB10), x + 8, y + 9, FB10, SC_TEXT);
   uint8_t k = ok ? wxKind(st.wx.code) : (uint8_t)WX_NONE;
   if (h < 60) {                                    // compact: icon, temperature, hi / lo
     wxIcon(k, x + 22, y + 31);
@@ -630,7 +620,7 @@ static void rate(float mbps, String& v, String& unit) {
 static void drawNetCard(int x, int y, int w, int h) {
   bool ok = netFresh();
   spr.fillRoundRect(x, y, w, h, 8, SC_PANEL);
-  text("AĞ", x + 8, y + 9, FB10, SC_SUB);
+  text("AĞ", x + 8, y + 9, FB10, SC_TEXT);
   if (ok && !isnan(st.net.ping)) {
     float p = st.net.ping;
     String ps = String((int)roundf(p)) + " ms";
@@ -672,7 +662,7 @@ static void pingText(int x, int y, int w) {          // "ping 18 ms" right-align
 static void drawFpsCard(int x, int y, int w, int h) {
   spr.fillRoundRect(x, y, w, h, 8, SC_PANEL);
   bool ok = fpsFresh(), has = ok && !isnan(st.fps.fps);
-  text("FPS", x + 8, y + 9, FB10, SC_SUB);
+  text("FPS", x + 8, y + 9, FB10, SC_TEXT);
   pingText(x, y + 9, w);
   uint16_t col = !has ? SC_DIM : st.fps.fps < 30 ? SC_RED : st.fps.fps < 60 ? SC_HL : SC_TEXT;
   String v = has ? String((int)roundf(st.fps.fps)) : String("--");
@@ -697,8 +687,8 @@ static void drawRamCard(int x, int y, int w, int h) {
   bool ok = ramFresh() && !isnan(st.ram.used) && st.ram.total > 0;
   float pct = ok ? st.ram.used / st.ram.total * 100 : NAN;
   uint16_t col = !ok ? SC_DIM : pct > 90 ? SC_RED : pct > 75 ? SC_HL : SC_TEXT, lc = col == SC_TEXT || col == SC_DIM ? SC_ACC : col;
-  text("RAM", x + 8, y + 9, FB10, SC_SUB);
-  if (ok) text("%" + String((int)roundf(pct)), x + w - 8, y + 9, FSB11, SC_SUB, textdatum_t::middle_right);
+  text("RAM", x + 8, y + 9, FB10, SC_TEXT);
+  if (ok) text("%" + String((int)roundf(pct)), x + w - 8, y + 9, FSB11, SC_TEXT, textdatum_t::middle_right);
   text(ok ? "boş " + fmtNum(st.ram.total - st.ram.used, 1) + " GB" : waitText(), x + 8, y + 20, FM9, SC_DIM);
   if (ok) text("/ " + String((int)roundf(st.ram.total)) + " GB", x + w - 8, y + 20, FM9, SC_SUB, textdatum_t::middle_right);
   bigValue(ok ? fmtNum(st.ram.used, 1) : String("--"), "GB", x + 7, y + 45, col);
@@ -714,42 +704,48 @@ static void narrowBar(int x, int y, int w, int h, float frac, uint16_t col) {
   spr.fillRoundRect(bx, by, bw, 4, 2, SC_LINE);
   if (frac >= 0) spr.fillRoundRect(bx, by, max(4, (int)(bw * min(1.0f, frac))), 4, 2, col);
 }
+// 1.20.4: small texts on these cards are 14 px bold in the full text colour (black on white, white on black)
+static String shortWait() { return companionOn() ? "Bekleniyor" : "Bağlı değil"; }
+static void narrowDetail(const String& s, const char* label, int x, int y, int w, uint16_t col) {   // right of the label; a long one in 12 px
+  UFont& f = textW(s, FB14) + textW(label, FB14) + 6 > w - 16 ? FSB12 : FB14;
+  text(s, x + w - 8, y + 10, f, col, textdatum_t::middle_right);
+}
 static void drawNarrowCard(uint8_t wdg, int x, int y, int w, int h) {
   spr.fillRoundRect(x, y, w, h, 8, SC_PANEL);
-  const int vy = y + 34, sy = y + 55;
+  const int vy = y + 32, sy = y + 57;   // 1.20.5: room for the comma of "18,7" above the line under it
   switch (wdg) {
     case W_CPU: case W_GPU: {
       bool gpu = wdg == W_GPU; const PcStat& p = gpu ? st.gpu : st.cpu; bool ok = gpu ? gpuFresh() : cpuFresh();
       bool hasT = ok && !isnan(p.temp), hasL = ok && !isnan(p.load);
       uint16_t col = hasT ? tempColor(p.temp, gpu ? S.gpuWarn : S.cpuWarn, gpu ? S.gpuCrit : S.cpuCrit) : hasL ? SC_TEXT : SC_DIM;
       uint16_t lc = col == SC_TEXT || col == SC_DIM ? SC_ACC : col;
-      text(gpu ? "GPU" : "CPU", x + 8, y + 9, FB10, SC_SUB);
-      if (hasL && (hasT ? S.showLoad : true)) text("%" + String((int)roundf(p.load)), x + w - 8, y + 9, FSB11, SC_SUB, textdatum_t::middle_right);
+      text(gpu ? "GPU" : "CPU", x + 8, y + 10, FB14, SC_TEXT);
+      if (hasL && (hasT ? S.showLoad : true)) text("%" + String((int)roundf(p.load)), x + w - 8, y + 10, FB14, SC_TEXT, textdatum_t::middle_right);
       if (hasT) midValue(String((int)roundf(p.temp)), "°C", x + 8, vy, col);
       else midValue(hasL ? String((int)roundf(p.load)) : String("--"), hasL ? "%" : "°C", x + 8, vy, col);
-      if (ok && !isnan(p.power)) text(String((int)roundf(p.power)) + " W", x + 8, sy, FSB12, SC_TEXT);
-      else text(fit(ok ? String("- W") : waitText(), w - 16, FM9), x + 8, sy, FM9, SC_DIM);
+      if (ok && !isnan(p.power)) text(String((int)roundf(p.power)) + " W", x + 8, sy, FB14, SC_TEXT);
+      else text(fit(ok ? String("- W") : shortWait(), w - 16, FB14), x + 8, sy, FB14, SC_TEXT);
       narrowBar(x, y, w, h, hasT ? p.temp / 110.0f : hasL ? p.load / 100.0f : -1, lc);
       break; }
     case W_FPS: {
       bool ok = fpsFresh(), has = ok && !isnan(st.fps.fps);
-      text("FPS", x + 8, y + 9, FB10, SC_SUB);
-      if (netFresh() && !isnan(st.net.ping)) { float pg = st.net.ping; text(String((int)roundf(pg)) + " ms", x + w - 8, y + 9, FSB11, pg < 40 ? SC_GREEN : pg < 100 ? SC_HL : SC_RED, textdatum_t::middle_right); }
+      text("FPS", x + 8, y + 10, FB14, SC_TEXT);
+      if (netFresh() && !isnan(st.net.ping)) { float pg = st.net.ping; narrowDetail(String((int)roundf(pg)) + " ms", "FPS", x, y, w, pg < 100 ? SC_TEXT : SC_RED); }
       uint16_t col = !has ? SC_DIM : st.fps.fps < 30 ? SC_RED : st.fps.fps < 60 ? SC_HL : SC_TEXT;
       midValue(has ? String((int)roundf(st.fps.fps)) : String("--"), has ? "fps" : "", x + 8, vy, col);
-      if (has && !isnan(st.fps.low)) text("1% " + String((int)roundf(st.fps.low)), x + 8, sy, FSB12, SC_TEXT);
-      else text(fit(ok ? String("Oyun yok") : String("FPS verisi yok"), w - 16, FM9), x + 8, sy, FM9, SC_DIM);
+      if (has && !isnan(st.fps.low)) text("1% " + String((int)roundf(st.fps.low)), x + 8, sy, FB14, SC_TEXT);
+      else text(fit(ok ? String("Oyun yok") : String("Veri yok"), w - 16, FB14), x + 8, sy, FB14, SC_TEXT);
       narrowBar(x, y, w, h, has ? st.fps.fps / 240.0f : -1, SC_ACC);
       break; }
     case W_RAM: {
       bool ok = ramFresh() && !isnan(st.ram.used) && st.ram.total > 0;
       float pct = ok ? st.ram.used / st.ram.total * 100 : NAN;
       uint16_t col = !ok ? SC_DIM : pct > 90 ? SC_RED : pct > 75 ? SC_HL : SC_TEXT;
-      text("RAM", x + 8, y + 9, FB10, SC_SUB);
-      if (ok) text("%" + String((int)roundf(pct)), x + w - 8, y + 9, FSB11, SC_SUB, textdatum_t::middle_right);
+      text("RAM", x + 8, y + 10, FB14, SC_TEXT);
+      if (ok) text("%" + String((int)roundf(pct)), x + w - 8, y + 10, FB14, SC_TEXT, textdatum_t::middle_right);
       midValue(ok ? fmtNum(st.ram.used, 1) : String("--"), "GB", x + 8, vy, col);
-      if (ok) text("/ " + String((int)roundf(st.ram.total)) + " GB", x + 8, sy, FSB12, SC_TEXT);
-      else text(fit(waitText(), w - 16, FM9), x + 8, sy, FM9, SC_DIM);
+      if (ok) text("/ " + String((int)roundf(st.ram.total)) + " GB", x + 8, sy, FB14, SC_TEXT);
+      else text(fit(shortWait(), w - 16, FB14), x + 8, sy, FB14, SC_TEXT);
       narrowBar(x, y, w, h, ok ? pct / 100 : -1, col == SC_TEXT || col == SC_DIM ? SC_ACC : col);
       break; }
     case W_CLOCK: {
@@ -757,29 +753,29 @@ static void drawNarrowCard(uint8_t wdg, int x, int y, int w, int h) {
       if (localTime(t)) {
         char b[8]; snprintf(b, sizeof b, "%02d:%02d", t.tm_hour, t.tm_min);
         text(b, x + w / 2, y + 31, FB26, SC_TEXT, textdatum_t::middle_center);
-        text(String(DAY_TR[t.tm_wday]) + " " + String(t.tm_mday) + " " + MON_TR[t.tm_mon], x + w / 2, y + 56, FSB12, SC_SUB, textdatum_t::middle_center);
-      } else { text("--:--", x + w / 2, y + 31, FB26, SC_DIM, textdatum_t::middle_center); text(fit(waitText(), w - 12, FM9), x + w / 2, y + 56, FM9, SC_DIM, textdatum_t::middle_center); }
+        text(String(DAY_TR[t.tm_wday]) + " " + String(t.tm_mday) + " " + MON_TR[t.tm_mon], x + w / 2, y + 56, FB14, SC_TEXT, textdatum_t::middle_center);
+      } else { text("--:--", x + w / 2, y + 31, FB26, SC_DIM, textdatum_t::middle_center); text(fit(shortWait(), w - 12, FB14), x + w / 2, y + 56, FB14, SC_TEXT, textdatum_t::middle_center); }
       break; }
     case W_WEATHER: {
       bool ok = wxFresh(); String city = st.wx.city.length() ? st.wx.city : S.wxCity;
-      text(fit(city.length() ? city : String("Hava"), w - 16, FB10), x + 8, y + 9, FB10, SC_SUB);
+      text(fit(city.length() ? city : String("Hava"), w - 16, FB14), x + 8, y + 10, FB14, SC_TEXT);
       bool hasT = ok && !isnan(st.wx.temp);
       midValue(hasT ? String((int)roundf(st.wx.temp)) : String("--"), "°", x + 8, vy, hasT ? SC_TEXT : SC_DIM);
-      if (ok && !isnan(st.wx.hi) && !isnan(st.wx.lo)) text(String((int)roundf(st.wx.hi)) + "° / " + String((int)roundf(st.wx.lo)) + "°", x + 8, sy, FSB12, SC_SUB);
-      else text(fit(ok ? String("-") : waitText(), w - 16, FM9), x + 8, sy, FM9, SC_DIM);
+      if (ok && !isnan(st.wx.hi) && !isnan(st.wx.lo)) text(String((int)roundf(st.wx.hi)) + "° / " + String((int)roundf(st.wx.lo)) + "°", x + 8, sy, FB14, SC_TEXT);
+      else text(fit(ok ? String("-") : shortWait(), w - 16, FB14), x + 8, sy, FB14, SC_TEXT);
       break; }
     case W_FX: {
       bool ok = fxFresh();
-      text("USD", x + 8, y + 22, FB11, SC_SUB); text(ok && !isnan(st.fx.usd) ? fmtNum(st.fx.usd, 2) : String("-"), x + w - 8, y + 23, FB18, ok ? SC_TEXT : SC_DIM, textdatum_t::middle_right);
-      text("EUR", x + 8, y + h - 22, FB11, SC_SUB); text(ok && !isnan(st.fx.eur) ? fmtNum(st.fx.eur, 2) : String("-"), x + w - 8, y + h - 21, FB18, ok ? SC_TEXT : SC_DIM, textdatum_t::middle_right);
+      text("USD", x + 8, y + 22, FSB12, SC_TEXT); text(ok && !isnan(st.fx.usd) ? fmtNum(st.fx.usd, 2) : String("-"), x + w - 8, y + 23, FB18, ok ? SC_TEXT : SC_DIM, textdatum_t::middle_right);
+      text("EUR", x + 8, y + h - 22, FSB12, SC_TEXT); text(ok && !isnan(st.fx.eur) ? fmtNum(st.fx.eur, 2) : String("-"), x + w - 8, y + h - 21, FB18, ok ? SC_TEXT : SC_DIM, textdatum_t::middle_right);
       break; }
     case W_NET: {
       bool ok = netFresh();
-      text("AĞ", x + 8, y + 9, FB10, SC_SUB);
-      if (ok && !isnan(st.net.ping)) { float pg = st.net.ping; text(String((int)roundf(pg)) + " ms", x + w - 8, y + 9, FSB11, pg < 40 ? SC_GREEN : pg < 100 ? SC_HL : SC_RED, textdatum_t::middle_right); }
+      text("AĞ", x + 8, y + 10, FB14, SC_TEXT);
+      if (ok && !isnan(st.net.ping)) { float pg = st.net.ping; narrowDetail(String((int)roundf(pg)) + " ms", "AĞ", x, y, w, pg < 100 ? SC_TEXT : SC_RED); }
       float d = ok ? st.net.down : NAN;
       midValue(isnan(d) ? String("--") : d < 10 ? fmtNum(d, 1) : String((int)roundf(d)), "Mb/s", x + 8, vy, isnan(d) ? SC_DIM : SC_TEXT);
-      if (ok && !isnan(st.net.up)) text("yük. " + (st.net.up < 10 ? fmtNum(st.net.up, 1) : String((int)roundf(st.net.up))), x + 8, sy, FSB12, SC_SUB);
+      if (ok && !isnan(st.net.up)) text("yük. " + (st.net.up < 10 ? fmtNum(st.net.up, 1) : String((int)roundf(st.net.up))), x + 8, sy, FB14, SC_TEXT);
       break; }
   }
 }
@@ -797,6 +793,7 @@ static void drawCard(uint8_t wdg, int x, int y, int w, int h) {
   }
 }
 
+int animShown = -1;                                // custom animation: frame last drawn (1.20.0)
 static void drawAnim(int x, int y, int w, int h, uint32_t t) {
   if (ecoActive && ecoAnimFps == 0 && homeFrameShown) return;
   if (ecoActive && ecoAnimFps > 0) { uint32_t gap = 1000 / ecoAnimFps; t -= t % gap; }
@@ -853,7 +850,7 @@ static void drawAnim(int x, int y, int w, int h, uint32_t t) {
     case A_CUSTOM:
       if (Anim& A = themeAnim(lightTheme); A.frames) {
         int f = animIndex(A, t, &A == &anim ? S.animFps : A.fps);   // the dark slot follows the speed setting
-        const uint16_t* px = animFrame(A, f);
+        const uint16_t* px = animFrame(A, f); animShown = f;
         if (px) spr.pushImage(x, y, 128, 128, (const lgfx::rgb565_t*)px);
       } else text("Animasyon yüklenmedi", mx, my, FM10, SC_DIM, textdatum_t::middle_center);
       break;
@@ -882,7 +879,54 @@ static void drawWidgets() {
 static const int16_t HOME_CARD[4][4] = { { 132, 15, 91, 76 }, { 227, 15, 91, 76 }, { 132, 93, 91, 75 }, { 227, 93, 91, 75 } };
 static const int HOME_ANIM_Y = 21;                 // 2 + (166 - 128) / 2
 static void homeCardRect(int i, int& y, int& h) { y = HOME_CARD[i][1]; h = HOME_CARD[i][3]; }
+// 1.20.0: the usual home is a big clock beside the picture; the 2 x 2 cards are the other layout and the game view
+static bool homeCards() { return !S.homeClock || (S.gameCards && gameOn()); }
+static int homeAnimX() { return homeCards() ? 2 : 190; }
+static int homeAnimY() { return homeCards() ? HOME_ANIM_Y : 16; }
+// what A and B do, right above the keys: the press; without one, hold and turn
+static String keyLabel(int b, uint8_t page) {
+  int k = b ? KEY_B : KEY_A;
+  if (S.keyN[k]) {
+    const String& id = S.keys[k][0];
+    if (App* a = appById(id)) return a->name;
+    if (uint8_t pg = quickPage(id)) return quickPageName(pg);
+    uint8_t t = quickToggle(id);
+    if (t == QA_PLAY) return media.playing ? "Duraklat" : "Oynat";
+    if (t) return quickToggleName(t);
+  }
+  if (page == K_MEDIA) return b ? "Sonraki" : "Önceki";
+  const String& id = S.keys[b ? KEY_B_TURN : KEY_A_TURN][0];
+  if (!S.keyN[b ? KEY_B_TURN : KEY_A_TURN]) return "";
+  return id == "__tvol" ? "tut + çevir: ses" : id == "__tbright" ? "tut + çevir: parlaklık" : id == "__ttrack" ? "tut + çevir: şarkı" : "tut + çevir";
+}
+static void drawKeyStrip(uint8_t page) {
+  for (int b = 0; b < 2; b++) {
+    int k = b ? KEY_B : KEY_A; uint8_t t = S.keyN[k] ? quickToggle(S.keys[k][0]) : 0; bool off = quickToggleOff(t) || (t == QA_GAME && gameOn());
+    String l = keyLabel(b, page); if (!l.length()) continue;
+    int x = b ? 302 : 2;
+    spr.fillRoundRect(x, 151, 16, 16, 4, SC_TEXT); text(b ? "B" : "A", x + 8, 159, FB11, SC_BG, textdatum_t::middle_center);
+    text(fit(l, 132, FSB12), b ? 296 : 24, 159, FSB12, off ? (t == QA_GAME ? SC_GREEN : SC_RED) : SC_TEXT, b ? textdatum_t::middle_right : textdatum_t::middle_left);
+  }
+}
+static void gPlay(int cx, int cy, int s, uint16_t c);
+static void drawHomeClock() {                     // x 2..186, y 16..146
+  struct tm t; bool ok = localTime(t);
+  spr.fillRect(2, 16, 186, 130, SC_BG);
+  char b[8] = "--:--"; if (ok) snprintf(b, sizeof b, "%02d:%02d", t.tm_hour, t.tm_min);
+  text(b, 4, 56, FN58, ok ? SC_TEXT : SC_DIM);
+  if (ok) text(String(t.tm_mday) + " " + MON_TR[t.tm_mon] + " " + DAY_TR[t.tm_wday], 6, 98, FB18, SC_SUB);
+  bool song = companionOn() && media.stamp && millis() - media.stamp < 6000 && media.playing && media.title.length();
+  if (song) { gPlay(12, 128, 10, SC_ACC); text(fit(media.title, 160, FSB12), 24, 128, FSB12, SC_TEXT); }
+  else if (wxFresh() && !isnan(st.wx.temp)) text(fit(String((int)roundf(st.wx.temp)) + "° " + (st.wx.city.length() ? st.wx.city : S.wxCity), 176, FSB12), 6, 128, FSB12, SC_TEXT);
+}
 static void drawHome() {
+  if (!homeCards()) {
+    drawHomeClock();
+    if (!(ecoActive && ecoAnimFps == 0 && homeFrameShown)) spr.fillRoundRect(190, 16, 128, 128, 8, SC_PANEL);
+    drawAnim(homeAnimX(), homeAnimY(), 128, 128, millis());
+    drawKeyStrip(K_HOME);
+    return;
+  }
   if (!(ecoActive && ecoAnimFps == 0 && homeFrameShown)) spr.fillRoundRect(2, 2, 128, 166, 8, SC_PANEL);
   drawAnim(2, HOME_ANIM_Y, 128, 128, millis());
   for (int i = 0; i < 4; i++) drawCard(S.cards[i], HOME_CARD[i][0], HOME_CARD[i][1], HOME_CARD[i][2], HOME_CARD[i][3]);
@@ -894,14 +938,24 @@ static void pushRegion(int x, int y, int w, int h) {
 }
 static void renderEcoAnim(uint32_t now) {
   if (ecoAnimFps <= 0) return;
-  drawAnim(2, HOME_ANIM_Y, 128, 128, now); pushRegion(2, HOME_ANIM_Y, 128, 128);
+  { int ax = homeAnimX(), ay = homeAnimY(); drawAnim(ax, ay, 128, 128, now); pushRegion(ax, ay, 128, 128); }
+}
+// 1.20.0: only the animation is due → draw and send its 128 x 128 square, not the whole screen; a GIF frame that is
+// still the current one is not sent again
+static void renderHomeAnim(uint32_t now) {
+  if (S.animKind == A_CUSTOM) {
+    Anim& A = themeAnim(lightTheme);
+    if (!A.frames || animIndex(A, now, &A == &anim ? S.animFps : A.fps) == animShown) return;
+  }
+  { int ax = homeAnimX(), ay = homeAnimY(); drawAnim(ax, ay, 128, 128, now); pushRegion(ax, ay, 128, 128); }
 }
 static void renderEcoClock() {
-  if (items.empty() || mailActive()) return;
-  { int sx = items[sel].home ? 134 : 2; drawStatusClock(sx); pushRegion(sx, 0, 78, 14); }   // the time in the status row (1.15.2: every screen)
-  if (items[sel].home) {
+  if (items.empty() || mailActive() || panelOn) return;
+  if (homeShown() && !homeCards()) { drawHomeClock(); pushRegion(2, 16, 186, 130); return; }
+  { int sx = homeShown() ? 134 : 2; drawStatusClock(sx); pushRegion(sx, 0, 78, 14); }   // the time in the status row (1.15.2: every screen)
+  if (homeShown()) {
     for (int i = 0; i < 4; i++) if (S.cards[i] == W_CLOCK) { const int16_t* r = HOME_CARD[i]; drawCard(W_CLOCK, r[0], r[1], r[2], r[3]); pushRegion(r[0], r[1], r[2], r[3]); }
-  } else if (items[sel].kind == K_WIDGETS) {
+  } else if (shownKind() == K_WIDGETS) {
     // drawWidgets shares the layout; only clock rectangles reach the LCD.
     drawWidgets();
     static const int16_t r[4][4] = { {2,15,157,76}, {161,15,157,76}, {2,93,157,75}, {161,93,157,75} };
@@ -940,8 +994,6 @@ static uint16_t itemColor(const Item& it) {
     case K_SYS: return SYS_COL;
     case K_WIDGETS: return WIDG_COL;
     case K_CONN: return CONN_COL;
-    case K_MENU: return subPage == K_MEDIA ? (mediaLive() && media.player.length() ? playerColor(media.player) : MEDIA_COL)
-                      : subPage == K_SYS ? SYS_COL : subPage == K_CONN ? CONN_COL : MENU_COL;
     default: return it.app->color;
   }
 }
@@ -969,65 +1021,45 @@ static void gSun(int cx, int cy, uint16_t c) {
 }
 static String mmss(float s) { int t = max(0, (int)s); char b[12]; snprintf(b, sizeof b, "%d:%02d", t / 60, t % 60); return b; }
 
+// 64 x 64 cover enlarged to n x n (bilinear)
+static void drawCover(const uint16_t* px, int x0, int y0, int n) {
+  for (int y = 0; y < n; y++) {
+    int sy = y * 63 * 256 / (n - 1), iy = min(sy >> 8, 62), fy = sy - (iy << 8);
+    for (int x = 0; x < n; x++) {
+      int sx = x * 63 * 256 / (n - 1), ix = min(sx >> 8, 62), fx = sx - (ix << 8);
+      const uint16_t* p = px + iy * 64 + ix; uint32_t r = 0, g = 0, b = 0;
+      const uint16_t c[4] = { p[0], p[1], p[64], p[65] };
+      const uint32_t w[4] = { (uint32_t)((256 - fx) * (256 - fy)), (uint32_t)(fx * (256 - fy)), (uint32_t)((256 - fx) * fy), (uint32_t)(fx * fy) };
+      for (int k = 0; k < 4; k++) { r += (c[k] >> 11) * w[k]; g += ((c[k] >> 5) & 63) * w[k]; b += (c[k] & 31) * w[k]; }
+      spr.drawPixel(x0 + x, y0 + y, (uint16_t)((r >> 16) << 11 | (g >> 16) << 5 | (b >> 16)));
+    }
+  }
+}
+// 1.20.0: big cover, the song, the progress bar and what A / B do; volume and player come with their own notes
 static void drawMedia() {
-  bool live = mediaLive();
+  bool live = mediaLive(), has = live && media.title.length(), cover = has && media.hasArt;
   uint32_t now = millis();
-  // player chips: which app the controls go to
-  int x = 2;
-  for (int i = 0; i < 3; i++) {
-    String id = PLAYER_IDS[i];
-    int w = textW(PLAYER_NAMES[i], FSB11) + 16;
-    bool active = live && media.player == id, target = mediaTarget == id;
-    uint16_t pc = playerColor(id);
-    spr.fillRoundRect(x, 16, w, 18, 9, active ? pc : target ? mix(pc, SC_PANEL, .3f) : SC_PANEL);   // chosen player: tinted, not outlined
-    text(PLAYER_NAMES[i], x + w / 2, 25, FSB11, active ? onColor(pc) : target ? SC_TEXT : SC_SUB, textdatum_t::middle_center);
-    x += w + 4;
-  }
-  if (companionOn()) text(mediaTarget == "auto" ? "oto" : "sabit", 318, 25, FM9, SC_DIM, textdatum_t::middle_right);
-
-  // now playing
-  String title, sub;
-  if (live && media.title.length()) { title = media.title; sub = media.artist.length() ? media.artist : media.name; }
-  else if (live) { title = "Çalan bir şey yok"; sub = mediaTarget == "auto" ? String("Bir müzik uygulaması aç") : String(PLAYER_NAMES[mediaTarget == "spotify" ? 0 : mediaTarget == "music" ? 1 : 2]) + " açık değil"; }
-  else { title = "Medya tuşları"; sub = companionOn() ? "Bilgi bekleniyor…" : "Masaüstü uygulaması kapalı: çalan uygulamayı bilgisayar seçer"; }
-  bool cover = live && media.hasArt;
-  int tx = cover ? 72 : 4, tw = 318 - tx;
-  if (cover) spr.pushImage(2, 37, 64, 64, (const lgfx::rgb565_t*)media.art);
-  text(fit(title, tw, FB18), tx, 47, FB18, SC_TEXT);
-  text(fit(sub, tw, FSB12), tx, 67, FSB12, SC_SUB);
-  uint16_t pc = live && media.player.length() ? playerColor(media.player) : MEDIA_COL;
+  int pi = -1; for (int i = 0; i < 3; i++) if (live && media.player == PLAYER_IDS[i]) pi = i;
+  uint16_t pc = pi >= 0 ? playerColor(media.player) : MEDIA_COL;
+  if (cover) drawCover((const uint16_t*)media.art, 2, 17, 96);
+  else { spr.fillRoundRect(2, 17, 96, 96, 8, SC_PANEL); blendMask(lineIcon("music")->a34, 38, 50, 65, pc, SC_PANEL); }
+  const int tx = 108, tw = 208;
+  String from = pi >= 0 ? String(PLAYER_NAMES[pi]) : live && media.name.length() ? media.name : String("Medya");
+  if (mediaTarget != "auto") from += " · sabit";
+  text(fit(from, tw, FSB11), tx, 27, FSB11, pc);
+  text(fit(has ? media.title : live ? String("Çalan bir şey yok") : String("Medya tuşları"), tw, FB18), tx, 51, FB18, SC_TEXT);
+  text(fit(has ? media.artist : live ? String("Bir müzik uygulaması aç") : companionOn() ? String("Bilgi bekleniyor…") : String("Masaüstü uygulaması kapalı"), tw, FSB12), tx, 73, FSB12, SC_SUB);
+  bool playing = live && media.playing, fl = now - mediaFlashAt < 250;
+  spr.fillSmoothCircle(tx + 11, 99, 11, fl ? SC_TEXT : pc);
+  if (playing) gPause(tx + 11, 99, 9, onColor(pc)); else gPlay(tx + 12, 99, 10, onColor(pc));
+  text(playing ? "bas: duraklat" : "bas: oynat", tx + 30, 99, FM10, SC_SUB);
   if (live && media.dur > 0) {
-    float pos = media.pos + (media.playing ? (now - media.posAt) / 1000.0f : 0);
-    pos = constrain(pos, 0, media.dur);
-    spr.fillRoundRect(tx, 80, tw, 4, 2, SC_LINE);
-    spr.fillRoundRect(tx, 80, max(4, (int)(tw * pos / media.dur)), 4, 2, pc);
-    text(mmss(pos), tx, 93, FM9, SC_DIM); text(mmss(media.dur), 318, 93, FM9, SC_DIM, textdatum_t::middle_right);
+    float pos = constrain(media.pos + (media.playing ? (now - media.posAt) / 1000.0f : 0), 0.0f, (float)media.dur);
+    spr.fillRoundRect(2, 122, 316, 5, 2, SC_LINE);
+    spr.fillRoundRect(2, 122, max(5, (int)(316 * pos / media.dur)), 5, 2, pc);
+    text(mmss(pos), 2, 137, FM10, SC_SUB); text(mmss(media.dur), 318, 137, FM10, SC_SUB, textdatum_t::middle_right);
   }
-
-  // transport: A = previous, press = play/pause, B = next
-  bool fl = now - mediaFlashAt < 250;
-  bool playing = live ? media.playing : false;
-  gSkip(112, 132, 16, fl && !strcmp(mediaFlashAct, "prev") ? pc : SC_TEXT, false);
-  text("A", 112, 154, FM9, SC_DIM, textdatum_t::middle_center);
-  uint16_t playBg = fl && !strcmp(mediaFlashAct, "play_pause") ? mix(pc, SC_PANEL, .7f) : pc;
-  spr.fillSmoothCircle(160, 132, 21, playBg);
-  if (playing) gPause(160, 132, 16, onColor(playBg)); else gPlay(162, 132, 18, onColor(playBg));
-  gSkip(208, 132, 16, fl && !strcmp(mediaFlashAct, "next") ? pc : SC_TEXT, true);
-  text("B", 208, 154, FM9, SC_DIM, textdatum_t::middle_center);
-
-  // volume: its own panel, amber-tinted while the knob sets the volume
-  bool vlive = sysLive() && sysSt.vol >= 0;
-  uint16_t vbg = adjust == 1 ? mix(SC_HL, SC_PANEL, .2f) : SC_PANEL;
-  spr.fillRoundRect(232, 106, 86, 62, 8, vbg);
-  gSpeaker(250, 124, adjust == 1 ? SC_HL : SC_SUB, vlive && sysSt.mute, vlive ? sysSt.vol : -1);
-  if (vlive) {
-    text(String(sysSt.vol) + "%", 312, 124, FB18, sysSt.mute ? SC_DIM : SC_TEXT, textdatum_t::middle_right);
-    spr.fillRoundRect(240, 150, 72, 6, 3, SC_LINE);
-    spr.fillRoundRect(240, 150, max(3, 72 * sysSt.vol / 100), 6, 3, sysSt.mute ? SC_DIM : (adjust == 1 ? SC_HL : SC_TEXT));
-  } else if (keyFlashWhat == 1 && now - keyFlashAt < 700) text(keyFlash > 0 ? "ses +" : "ses -", 312, 124, FSB12, SC_HL, textdatum_t::middle_right);
-  else text("ses", 312, 124, FSB12, SC_DIM, textdatum_t::middle_right);
-  text("çevir: ses · A basılı: sessiz", 4, 125, FM9, adjust == 1 ? SC_HL : SC_DIM);
-  if (companionOn()) text("çift bas: oynatıcı", 4, 140, FM9, SC_DIM);
+  drawKeyStrip(K_MEDIA);
 }
 
 static void gMic(int cx, int cy, uint16_t c, bool muted) {
@@ -1037,15 +1069,15 @@ static void gMic(int cx, int cy, uint16_t c, bool muted) {
   if (muted) spr.drawWideLine(cx - 8, cy - 9, cx + 8, cy + 8, 1.3f, SC_RED);
 }
 
-static void sysRow(int y, int h, bool vol, bool focus) {
+static void sysRow(int y, int h, bool vol, bool focus, bool panel = false) {
   bool live = sysLive() && (vol ? sysSt.vol >= 0 : sysSt.bright >= 0);
   int v = vol ? sysSt.vol : sysSt.bright;
   bool muted = vol && live && sysSt.mute;
-  int cy = y + h * 5 / 8;                                          // number / bar line
+  int cy = panel ? y + h / 2 + 1 : y + h * 5 / 8;                  // number / bar line; the panel rows are lower: label above the bar
   spr.fillRoundRect(2, y, 316, h, 8, focus ? mix(SC_HL, SC_PANEL, .16f) : SC_PANEL);   // focused row: amber tint, not an outline
   uint16_t ic = focus ? SC_HL : SC_SUB;
   if (vol) gSpeaker(26, cy, ic, muted, live ? v : -1); else gSun(24, cy, ic);
-  text(vol ? "SES" : "PARLAKLIK", 46, y + 10, FB10, SC_SUB);
+  text(vol ? "SES" : "PARLAKLIK", panel ? 132 : 46, y + (panel ? 12 : 10), FB10, SC_SUB);
   uint32_t now = millis();
   if (live) {
     String t = String(v);
@@ -1057,16 +1089,16 @@ static void sysRow(int y, int h, bool vol, bool focus) {
     text(t, 45, cy, FN36, fl ? SC_HL : SC_DIM);
     text(companionOn() ? (vol ? "okunamadı · tuşla" : "bu ekranda yok · tuşla") : "tuşla ayarlanır", 55 + textW("+/-", FN36), cy, FM9, SC_DIM);
   }
-  int bx = 132, bw = 178, by = cy - 4;
+  int bx = 132, bw = 178, by = panel ? y + 28 : cy - 4;
   if (live) {
     spr.fillRoundRect(bx, by, bw, 8, 4, SC_LINE);
     spr.fillRoundRect(bx, by, max(6, bw * constrain(v, 0, 100) / 100), 8, 4, muted ? SC_DIM : focus ? SC_HL : (vol ? SC_TEXT : SC_SUN));
   }
   String hint;
-  if (vol) hint = muted ? "SESSİZ · A: aç" : "A: sessiz";
-  else hint = focus ? "çevir: ayarla" : "bas: buraya geç";
-  if (vol && focus && !muted) hint = "çevir: ayarla · A: sessiz";
-  text(hint, 310, y + 10, FM9, muted ? SC_RED : focus ? SC_HL : SC_DIM, textdatum_t::middle_right);
+  if (vol) hint = muted ? "SESSİZ · A: aç" : "bas: ayarla · A: sessiz";
+  if (focus && !muted) hint = vol ? "çevir: ayarla · bas: parlaklık" : "çevir: ayarla · bas: bitti";
+  if (panel) hint = muted ? "SESSİZ" : focus ? "çevir: ayarla" : "bas: buraya geç";   // A plays / pauses there
+  text(hint, 310, y + (panel ? 12 : 10), FM9, muted ? SC_RED : focus ? SC_HL : SC_DIM, textdatum_t::middle_right);
 }
 
 // microphone: on / muted, toggled with B (desktop app only)
@@ -1081,9 +1113,49 @@ static void micRow(int y, int h) {
 }
 
 static void drawSystem() {
-  sysRow(15, 56, true, adjust != 2);      // 1.13.4: the knob always sets one of them, volume unless brightness is chosen
+  sysRow(15, 56, true, adjust == 1);      // 1.20.0: turning goes on to the next screen; a press picks volume, then brightness, then neither
   sysRow(73, 56, false, adjust == 2);
   micRow(131, 37);
+}
+
+// quick panel: both levels and the player on one screen, over whatever page was open
+static void drawPanel() {
+  sysRow(15, 49, true, panelOn == 1, true);
+  sysRow(67, 49, false, panelOn == 2, true);
+  bool live = mediaLive(), playing = live && media.playing, has = live && media.title.length();
+  uint16_t pc = live && media.player.length() ? playerColor(media.player) : MEDIA_COL;
+  spr.fillRoundRect(2, 119, 316, 49, 8, SC_PANEL);
+  spr.fillSmoothCircle(26, 143, 15, pc);
+  if (playing) gPause(26, 143, 12, onColor(pc)); else gPlay(27, 143, 14, onColor(pc));
+  // 1.20.3: A and B do what is assigned to them, like on Medya
+  String b1 = S.keyN[KEY_A] ? "A: " + keyLabel(0, K_MEDIA) : String(playing ? "A: duraklat" : "A: oynat"), b2 = "B: " + (S.keyN[KEY_B] ? keyLabel(1, K_MEDIA) : String("sonraki"));
+  b1 = fit(b1, 110, FM9); b2 = fit(b2, 110, FM9);
+  int tw = 310 - max(textW(b1, FM9), textW(b2, FM9)) - 10 - 50;
+  text(fit(has ? media.title : live ? String("Çalan bir şey yok") : String("Medya tuşları"), tw, FSB12), 50, 135, FSB12, SC_TEXT);
+  text(fit(has ? (media.artist.length() ? media.artist : media.name) : String("Çalan uygulamayı yönetir"), tw, FM9), 50, 152, FM9, SC_DIM);
+  text(b1, 310, 135, FM9, SC_SUB, textdatum_t::middle_right);
+  text(b2, 310, 152, FM9, SC_SUB, textdatum_t::middle_right);
+}
+// note over any page while a key is held and the knob turned
+static void drawHud() {
+  if (!hudActive()) return;
+  const int x = 40, y = 50, w = 240, h = 70;
+  spr.fillRoundRect(x - 3, y - 3, w + 6, h + 6, 14, SC_BG);
+  spr.fillRoundRect(x, y, w, h, 12, mix(SC_HL, SC_PANEL, .16f));
+  if (hudKind >= HUD_NEXT) {
+    bool nx = hudKind == HUD_NEXT;
+    gSkip(x + 30, y + 35, 18, SC_HL, nx);
+    text(nx ? "Sonraki şarkı" : "Önceki şarkı", x + 58, y + 26, FB18, SC_TEXT);
+    text(fit(mediaLive() && media.title.length() ? media.title : String("Medya tuşu gönderildi"), w - 70, FSB12), x + 58, y + 48, FSB12, SC_SUB);
+    return;
+  }
+  bool vol = hudKind == HUD_VOL, deck = hudKind == HUD_DECK; int v = deck ? S.brightness : vol ? sysSt.vol : sysSt.bright;
+  bool live = deck || (sysLive() && v >= 0), muted = vol && live && sysSt.mute;
+  if (vol) gSpeaker(x + 26, y + 26, SC_HL, muted, live ? v : -1); else gSun(x + 24, y + 26, SC_HL);
+  text(muted ? "Ses (sessiz)" : vol ? "Ses" : deck ? "Cihaz ışığı" : "Parlaklık", x + 48, y + 26, FB18, muted ? SC_DIM : SC_TEXT);
+  text(live ? "%" + String(v) : String(keyFlash > 0 ? "+" : "-"), x + w - 14, y + 26, FB26, SC_TEXT, textdatum_t::middle_right);
+  spr.fillRoundRect(x + 14, y + 49, w - 28, 8, 4, SC_LINE);
+  if (live) spr.fillRoundRect(x + 14, y + 49, max(8, (w - 28) * constrain(v, 0, 100) / 100), 8, 4, muted ? SC_DIM : SC_HL);
 }
 
 /* ---------- Bağlantılar (1.9.0): Bluetooth computers chosen on the device; Wi-Fi status (set in the app, 1.13.0) ---------- */
@@ -1155,7 +1227,7 @@ static void drawConn() {
     st = act != BLE_HS_CONN_HANDLE_NONE ? "Aktif: " + hostName(act) : bt.hasSel ? "Yalnız seçili" : "Açık";
   }
   text(fit(st, connEdit ? 120 : 110, FSB11), 104, 27, FSB11, sc);
-  text(!bleStarted ? "" : connEdit ? "basılı tut: ana sayfa" : (bt.off ? "A: aç" : "çevir: seç · A: kapat"), 310, 27, FM9, SC_DIM, textdatum_t::middle_right);
+  text(!bleStarted ? "" : connEdit ? "çevir: seç · bas: tamam" : (bt.off ? "A: aç" : "bas: seç · A: kapat"), 310, 27, FM9, SC_DIM, textdatum_t::middle_right);
 
   if (bleStarted && btPairing()) {           // pairing mode: what to do on the computer
     spr.fillRoundRect(2, 41, 316, 102, 8, mix(CONN_COL, SC_PANEL, .12f));
@@ -1198,42 +1270,6 @@ static void drawConn() {
   else if (!strcmp(ws, "failed")) { wt = wf.reason == R_PASS ? "Şifre yanlış olabilir" : wf.reason == R_NOAP ? "Ağ bulunamadı · yeniden deneniyor" : "Bağlanamadı · yeniden deneniyor"; wc = SC_RED; }
   else { wt = "Bağlanıyor…"; wc = SC_HL; }
   text(wt, 310, 157, FM9, wc, textdatum_t::middle_right);
-}
-
-/* ---------- Menü: the pages, each one key away ---------- */
-static std::vector<uint8_t> menuPages() {
-  std::vector<uint8_t> v;
-  if (S.mediaOn) v.push_back(K_MEDIA);
-  if (S.sysOn) v.push_back(K_SYS);
-  if (S.connOn) v.push_back(K_CONN);
-  return v;
-}
-// Menü list: press → pick mode (cursor), turn → move, press → open, hold or 15 s idle → leave pick mode
-bool menuPick = false; int menuCur = 0; uint32_t menuAt = 0;
-static void drawMenu() {
-  auto pages = menuPages(); int n = pages.size();
-  if (menuCur >= n) menuCur = n - 1; if (menuCur < 0) menuCur = 0;
-  const int h = 44, gap = 3, vis = 3;
-  int first = menuPick && menuCur >= vis ? menuCur - vis + 1 : 0;
-  for (int r = 0; r < vis && first + r < n; r++) {
-    int i = first + r, y = 15 + r * (h + gap), cy = y + h / 2;
-    uint8_t k = pages[i];
-    bool focus = menuPick && i == menuCur;
-    spr.fillRoundRect(2, y, 316, h, 8, focus ? mix(SC_HL, SC_PANEL, .16f) : SC_PANEL);   // focused row: amber tint
-    bubble(false, nullptr, 24, cy, 15, 1, k);
-    String title = k == K_MEDIA ? "Medya" : k == K_SYS ? "Ses ve parlaklık" : "Bağlantılar", sub;
-    if (k == K_MEDIA) sub = mediaLive() && media.title.length() ? media.title : String("Çalan müzik ve medya tuşları");
-    else if (k == K_SYS) sub = sysLive() && sysSt.vol >= 0 ? "Ses %" + String(sysSt.vol) + (sysSt.bright >= 0 ? "  ·  Parlaklık %" + String(sysSt.bright) : String("")) : String("Ses, parlaklık, mikrofon");
-    else { uint16_t act = activeHostConn(); sub = bt.off ? String("Bluetooth kapalı") : act != BLE_HS_CONN_HANDLE_NONE ? "Aktif: " + hostName(act) : String("Bluetooth bilgisayarları"); }
-    text(title, 48, cy - 8, FSB12, focus ? SC_HL : SC_TEXT);
-    text(fit(sub, 240, FM9), 48, cy + 9, FM9, SC_DIM);
-    text("›", 306, cy, FM16, focus ? SC_HL : SC_DIM, textdatum_t::middle_center);
-  }
-  if (n > vis) {                              // scroll mark
-    int th = 141 * vis / n, ty = 15 + (141 - th) * first / max(1, n - vis);
-    spr.fillRoundRect(316, ty, 2, th, 1, SC_DIM);
-  }
-  text(menuPick ? "çevir: seç  ·  bas: aç  ·  basılı tut: ana sayfa" : "bas: seç  ·  çevir: gez", 160, 161, FM9, menuPick ? SC_HL : SC_SUB, textdatum_t::middle_center);
 }
 
 /* ---------- new mail note (1.8.0): full screen, A / B / press opens Outlook on the computer ---------- */
@@ -1303,17 +1339,20 @@ static void render(const char* link) {
   } else {
     if (sel >= (int)items.size()) sel = items.size() - 1;
     Item& it = items[sel];
-    drawStatus(itemColor(it), link, it.kind == K_HOME ? 134 : 2);
-    uint8_t k = it.kind == K_MENU && subPage ? subPage : it.kind;
-    switch (k) { case K_HOME: drawHome(); break; case K_MEDIA: drawMedia(); break; case K_SYS: drawSystem(); break; case K_WIDGETS: drawWidgets(); break; case K_CONN: drawConn(); break; case K_MENU: drawMenu(); break; default: drawAppView(); }
+    uint8_t k = shownKind();
+    drawStatus(itemColor(subPage ? Item{ false, nullptr, subPage } : it), link, k == K_HOME && !panelOn ? (homeCards() ? 134 : -1) : 2, k == K_HOME && !panelOn);
+    if (panelOn) drawPanel();
+    else switch (k) { case K_HOME: drawHome(); break; case K_MEDIA: drawMedia(); break; case K_SYS: drawSystem(); break; case K_WIDGETS: drawWidgets(); break; case K_CONN: drawConn(); break; default: drawAppView(); }
   }
-  drawToast();
-  if (ecoActive && ecoAnimFps == 0 && homeFrameShown && !items.empty() && items[sel].home) {
+  drawHud(); drawToast();
+  if (ecoActive && ecoAnimFps == 0 && homeFrameShown && !panelOn && homeShown()) {
     // Preserve the complete LCD frame, even when stats/theme/link dirty the rest.
-    pushRegion(0, 0, 320, HOME_ANIM_Y); pushRegion(0, HOME_ANIM_Y, 2, 128);
-    pushRegion(130, HOME_ANIM_Y, 190, 128); pushRegion(0, HOME_ANIM_Y + 128, 320, 170 - HOME_ANIM_Y - 128);
+    const int ax = homeAnimX(), ay = homeAnimY();
+    pushRegion(0, 0, 320, ay); pushRegion(0, ay, ax, 128);
+    pushRegion(ax + 128, ay, 192 - ax, 128); pushRegion(0, ay + 128, 320, 42 - ay);
   } else spr.pushSprite(0, 0);
-  homeFrameShown = !items.empty() && items[sel].home;
+  homeFrameShown = homeShown();
+  if (panelOn) homeFrameShown = false;
 }
 
 static void uiBegin() {

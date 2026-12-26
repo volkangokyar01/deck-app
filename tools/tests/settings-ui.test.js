@@ -241,7 +241,7 @@ for (const platform of ['darwin', 'win32', null]) test(`return to home is one se
   const { ctx, ids, body } = page(platform), H = ctx.cfg.home;
   ctx.renderDeviceForm();
   const form = ids.get('devForm');
-  assert.ok(form.textContent.includes('Ana ekrana dönüş')); assert.ok(form.textContent.includes('Her zaman bekler'));
+  assert.ok(form.textContent.includes('Ana ekrana dönüş')); assert.ok(form.textContent.includes('Kartlar ekranında hep kalır'));
   assert.deepEqual(ids.get('homeReturn').children.map(c => c.attributes.value), [0, 15, 30, 60, 120, 180, 300, 600]);
   ids.get('homeReturn').events.change({ target: { value: '600' } }); assert.equal(H.returnAfter, 600);
   H.returnAfter = 45; ctx.renderDeviceForm();
@@ -272,28 +272,53 @@ test('app editor: target slot sits right under the name; deleting an app removes
   assert.ok(!ctx.cfg.keys.knob.includes(a.id) && !ctx.cfg.keys.a.includes(a.id)); assert.ok(!ctx.cfg.apps.includes(a));
 });
 
-test('dragging an app moves it before or after the target', () => {
-  const start = source.indexOf('function moveApp(');
-  const ctx = vm.createContext({ cfg: { apps: ['a', 'b', 'c', 'd'].map(id => ({ id })) }, save() {}, selectApp() {} });
-  vm.runInContext(source.slice(start, source.indexOf('\nfunction renderTplMenu(', start)), ctx);
-  const order = () => ctx.cfg.apps.map(a => a.id).join('');
-  ctx.moveApp('a', 'c', true); assert.equal(order(), 'bcad');
-  ctx.moveApp('d', 'b', false); assert.equal(order(), 'dbca');
-  ctx.moveApp('b', 'b', false); assert.equal(order(), 'dbca');
-  ctx.moveApp('x', 'b', false); assert.equal(order(), 'dbca');
+test('dark theme is pure black, also behind a dark GIF; the limits match the firmware', () => {
+  const store = fs.readFileSync(path.join(__dirname, '../../firmware/VolkanDeck/Store.h'), 'utf8'), ui = fs.readFileSync(path.join(__dirname, '../../firmware/VolkanDeck/Ui.h'), 'utf8');
+  assert.match(ui, /SC_PANEL = C\(light \? 0xFFFFFF : 0x000000\)/); assert.match(source, /dark:\{bg:"#000000",panel:"#000000"/);
+  const web = vm.runInNewContext(source.slice(source.indexOf('function animBlack('), source.indexOf('\nasync function setFrames(')) + ';animBlack');
+  const fw = store.match(/if \((\(\*p >> 11\).*?)\) \*p = 0;/)[1].replace(/\*p/g, 'v');
+  for (let r = 0; r < 48; r += 3) for (let g = 0; g < 48; g += 3) for (let b = 0; b < 48; b += 3) {
+    const d = [r, g, b, 255], v = (r & 0xF8) << 8 | (g & 0xFC) << 3 | b >> 3; web(d);
+    assert.equal(d[0] + d[1] + d[2] === 0, vm.runInNewContext(fw, { v }) || r + g + b === 0, `${r},${g},${b}`);
+  }
+  const wolf = [13, 13, 16, 255, 176, 176, 176, 255]; web(wolf); assert.deepEqual(wolf, [0, 0, 0, 255, 176, 176, 176, 255]);
 });
 
-test('an app can be moved to the start or the end of the list (Başa al / Sona al)', () => {
-  const start = source.indexOf('function moveApp(');
-  const ctx = vm.createContext({ cfg: { apps: ['a', 'b', 'c', 'd'].map(id => ({ id })) }, save() {}, selectApp() {} });
-  vm.runInContext(source.slice(start, source.indexOf('\nfunction renderTplMenu(', start)), ctx);
-  const order = () => ctx.cfg.apps.map(a => a.id).join('');
-  ctx.moveAppTo('c', 0); assert.equal(order(), 'cabd');
-  ctx.moveAppTo('a', 3); assert.equal(order(), 'cbda');
-  ctx.moveAppTo('b', 99); assert.equal(order(), 'cdab');
-  ctx.moveAppTo('d', -5); assert.equal(order(), 'dcab');
-  ctx.moveAppTo('x', 0); assert.equal(order(), 'dcab');
-  assert.match(source, /"⤒ Başa al"/); assert.match(source, /"⤓ Sona al"/);
+test('device settings: six sections, rare settings only on the developer page', () => {
+  const { ctx, ids } = page('win32'); ctx.renderDeviceForm();
+  const view = source.slice(source.indexOf('id="view-device"'), source.indexOf('id="view-dev"'));
+  assert.deepEqual([...view.matchAll(/<h2>([^<]+)</g)].map(m => m[1]), ['Bağlantılar ve ekler', 'Güncelleme']);
+  const fn = source.slice(source.indexOf('function renderDeviceForm()'), source.indexOf('function fillMemCard'));
+  assert.deepEqual([...fn.matchAll(/(?<!rare\.push\()card\("(card\w+)"/g)].map(m => m[1]), ['cardDevice', 'cardScreen', 'cardReturn', 'cardPower']);
+  assert.deepEqual([...fn.matchAll(/rare\.push\(card\("(\w+)"/g)].map(m => m[1]), ['cardBle', 'cardMem', 'cardMount', 'deviceAdvanced']);
+  assert.ok(!ids.get('devForm').textContent.includes('Çift basınca'));
+});
+
+function orderPage() {
+  const { ctx } = page('win32'); ctx.selectItem = () => {};
+  ctx.cfg.apps = ['a', 'b'].map(id => ({ id, name: id, inWheel: true })); ctx.cfg.wheel = ['a', '__media', 'b', '__system']; ctx.cfg.pages.widgets.enabled = ctx.cfg.pages.connections.enabled = false;
+  const start = source.indexOf('function moveItem('); vm.runInContext(source.slice(start, source.indexOf('\nfunction renderTplMenu(', start)), ctx);
+  const on = source.indexOf('function setShown('); vm.runInContext(source.slice(on, source.indexOf('\nfunction selectItem(', on)), ctx); ctx.selectHome = () => {};
+  return { ctx, order: () => vm.runInContext('wheel().map(x => x.id).join(" ")', ctx) };
+}
+test('screens and apps are dragged in one list; a hidden one can be dragged in', () => {
+  const { ctx, order } = orderPage(); assert.equal(order(), '__home a __media b __system');
+  ctx.moveItem('__system', 'a', false); assert.equal(order(), '__home __system a __media b');
+  ctx.moveItem('a', 'b', true); assert.equal(order(), '__home __system __media b a');
+  ctx.moveItem('__connections', '__system', true); assert.equal(order(), '__home __system __connections __media b a'); assert.equal(ctx.cfg.pages.connections.enabled, true);
+  ctx.moveItem('x', 'b', false); ctx.moveItem('b', 'b', false); assert.equal(order(), '__home __system __connections __media b a');
+});
+test('order buttons, taking off the device, and a deck without any app shortcut', () => {
+  const { ctx, order } = orderPage();
+  ctx.moveItemTo('b', 1); assert.equal(order(), '__home b a __media __system');
+  ctx.moveItemTo('b', 99); assert.equal(order(), '__home a __media __system b'); ctx.moveItemTo('x', 0);
+  ctx.setShown('__media', false); assert.equal(order(), '__home a __system b'); assert.equal(ctx.cfg.pages.media.enabled, false);
+  ctx.setShown('__media', true); assert.equal(order(), '__home a __system b __media', 'comes back last');
+  ctx.hideApps(); assert.equal(order(), '__home __system __media'); assert.equal(ctx.cfg.apps.length, 2, 'the apps stay in the settings');
+  ctx.moveSide('__media', true); assert.equal(order(), '__media __home __system'); ctx.moveItemTo('__media', 1); assert.equal(order(), '__home __media __system', 'one step past home');
+  ctx.moveItem('__system', '__home', false); assert.equal(order(), '__system __home __media'); ctx.moveSide('__system', false); ctx.moveItemTo('__system', 2); assert.equal(order(), '__home __media __system');
+  ctx.cfg.apps = []; assert.equal(ctx.validate(ctx.cfg), true, 'no app is fine');
+  ctx.setShown('__home', false); ctx.setShown('__system', false); ctx.setShown('__media', false); assert.equal(order(), '__home', 'never an empty device');
 });
 
 test('GIF with its own timing: fps comes from the shortest frame, so long pauses do not freeze the power-saving speed', async () => {
@@ -313,10 +338,17 @@ test('GIF with its own timing: fps comes from the shortest frame, so long pauses
   vm.runInContext(source.slice(start, source.indexOf('function musicPlayerForApp(', start)), ctx);
   const r = await ctx.processAnimFile({ type: 'image/gif', arrayBuffer: async () => new ArrayBuffer(0) });
   assert.deepEqual([...r.delays], durs); assert.equal(r.fps, 25);
-  // even frame times: no delay table, fps from the average as before
-  durs.splice(0, durs.length, 100, 100, 100);
+  // even frame times keep the file's timing too; 0 / 10 ms means 100 ms, as in browsers
+  durs.splice(0, durs.length, 70, 70, 0, 10);
   const even = await ctx.processAnimFile({ type: 'image/gif', arrayBuffer: async () => new ArrayBuffer(0) });
-  assert.equal(even.delays, null); assert.equal(even.fps, 10);
+  assert.deepEqual([...even.delays], [70, 70, 100, 100]);
+  // longer than the deck can hold: fewer frames, but the loop takes as long as in the file
+  durs.splice(0, durs.length, ...Array.from({ length: 150 }, () => 40));
+  const long = await ctx.processAnimFile({ type: 'image/gif', arrayBuffer: async () => new ArrayBuffer(0) });
+  assert.equal(long.frames.length, 60); assert.equal(long.delays.reduce((a, b) => a + b, 0), 6000);
+  // speed: the preview and the deck get the same table; a file from before 1.20.0 has only an fps
+  const D = (A, n) => [...ctx.animDelays(A, Array(n).fill(0))];
+  assert.deepEqual(D({ delays: [100, 200], speed: .5 }, 2), [200, 400]); assert.deepEqual(D({ fps: 10 }, 2), [100, 100]);
 });
 
 test('light-theme animation: own slot, sent only to firmware 1.7.0+, removable, editor tabs and fallback', async () => {
@@ -346,7 +378,7 @@ test('light-theme animation: own slot, sent only to firmware 1.7.0+, removable, 
   assert.ok(ids.get('animTab_dark') && ids.get('animTab_light')); assert.equal(ids.get('animClearLight'), undefined);
   ids.get('animTab_light').events.click();
   assert.equal(vm.runInContext('animTab', ctx), 'light'); assert.ok(ids.get('animClearLight'));
-  assert.ok(body.textContent.includes('Açık tema animasyonunu cihaza yaz'));
+  assert.ok(body.textContent.includes("Açık tema GIF'ini cihaza gönder"));
   ctx.edit = { kind: 'media' }; ctx.renderEditor(); assert.equal(vm.runInContext('animTab', ctx), null, 'leaving the home editor ends the theme preview');
   sent.length = 0; await ctx.clearLightAnim();
   assert.deepEqual(sent.map(m => [m.cmd, m.slot]), [['anim_clear', 'light']]);
@@ -362,4 +394,30 @@ test('top tabs never show a scroll bar (Windows classic scroll bars appeared nex
   const css = fs.readFileSync(path.join(__dirname, '../../web/head.css.html'), 'utf8');
   assert.match(css, /nav\.tabs\{[^}]*overflow-x:auto;overflow-y:hidden\}/);
   assert.doesNotMatch(css.match(/nav\.tabs button\{[^}]*\}/)[0], /margin-bottom:-1px/, 'no 1 px overflow below the tabs');
+});
+
+test('key editor: one page per key with all its gestures; the action is chosen in the row, more can follow', () => {
+  const { ctx, ids, body } = page('win32');
+  const at = source.indexOf('const GESTURES='); vm.runInContext(source.slice(at, source.indexOf('/* ---------- Import from computer', at)), ctx);
+  Object.assign(ctx, { icoEl: () => ctx.document.createElement('span'), selectSlot() {}, selectApp() {} });
+  ctx.cfg.keys = vm.runInContext('keysFrom', ctx)(ctx.cfg, ctx.cfg.apps.map(a => a.id));
+  for (const [k] of vm.runInContext('KEY_SLOTS', ctx)) { ctx.edit = { kind: 'slot', slot: k }; ctx.renderEditor(); assert.ok(ids.get('key_' + k), k); }
+  ctx.edit = { kind: 'slot', slot: 'a' }; ctx.renderEditor();
+  for (const t of ['Bas', 'Çift bas', 'Basılı tut', 'Basılı tut + çevir', 'Mikrofon', 'Oyun modu', 'Ekran görüntüsü']) assert.ok(body.textContent.includes(t), t);
+  const set = (k, v) => ids.get('key_' + k).events.change({ target: { value: v } });
+  set('aDbl', '__mic'); assert.deepEqual([...ctx.cfg.keys.aDbl], ['__mic']);
+  ctx.renderEditor(); set('aDbl', '__lock'); assert.deepEqual([...ctx.cfg.keys.aDbl], ['__lock'], 'replaced, not added');
+  ctx.renderEditor(); set('aDbl', ''); assert.deepEqual([...ctx.cfg.keys.aDbl], []);
+  set('aTurn', '__tzoom'); assert.deepEqual([...ctx.cfg.keys.aTurn], ['__tzoom']);
+});
+
+test('1.20.4: light theme is pure white; GIF cream and near-white become white, colours stay; same rule on the device', () => {
+  const store = fs.readFileSync(path.join(__dirname, '../../firmware/VolkanDeck/Store.h'), 'utf8'), ui = fs.readFileSync(path.join(__dirname, '../../firmware/VolkanDeck/Ui.h'), 'utf8');
+  const web = fs.readFileSync(path.join(__dirname, '../../web/body.html'), 'utf8');
+  const f = vm.runInNewContext(web.slice(web.indexOf('function animWhite('), web.indexOf('async function setFrames(')) + ';animWhite');
+  const d = [0xEC, 0xE8, 0xE0, 255, 0xFC, 0xFC, 0xF8, 255, 0x3B, 0x6C, 0xF6, 255]; f(d);
+  assert.deepEqual(d, [255, 255, 255, 255, 255, 255, 255, 255, 0x3B, 0x6C, 0xF6, 255]);
+  assert.match(store, /\(29 << 11\) \| \(58 << 5\) \| 28/); assert.match(store, /if \(&A == &anim\) animBlack\(p, n\); else animWhite\(p, n\);/);
+  const card = ui.slice(ui.indexOf('static void drawNarrowCard('), ui.indexOf('static void drawCard(uint8_t'));
+  assert.doesNotMatch(card, /FM9|FSB11|SC_SUB/, 'no small grey text on the game cards');
 });

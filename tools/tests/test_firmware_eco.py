@@ -40,7 +40,7 @@ class FirmwareEcoTest(unittest.TestCase):
         ino = (ROOT / 'firmware/VolkanDeck/VolkanDeck.ino').read_text()
         eco = ino[ino.index('static void ecoSuspend()'):ino.index('int curBright')]
         wake = ino[ino.index('static bool wakeUp()'):ino.index('// Battery level.')]
-        inputs = ino[ino.index('static void handleInput()'):ino.index('static void applySideEffects()')]
+        inputs = ino[ino.index('static void keySingle('):ino.index('static void applySideEffects()')]
         harness = r'''
 #include <cassert>
 #include <cstdint>
@@ -52,7 +52,7 @@ unsigned tick=10000; unsigned millis(){return tick;}
 bool ecoActive=false,dirty=false,screenOff=false,dimmed=false; unsigned lastActivity=0;
 int mhz=240; std::vector<int> events;
 bool setCpuFrequencyMhz(int v){mhz=v;events.push_back(v);return true;}
-struct {int brightness=80;bool encRev=false,homeOn=true;const char* quickA="a";const char* quickB="b";int keyN[11]={0};} S;
+struct {int brightness=80;bool encRev=false,homeOn=true;const char* quickA="a";const char* quickB="b";int keyN[17]={0,0,0};} S;
 void setBright(int){assert(mhz==240);}
 void noInterrupts(){} void interrupts(){}
 int encSteps=0,sel=0,adjust=0;unsigned adjustAt=0;
@@ -63,7 +63,7 @@ bool connEdit=false,bleStarted=false;int connCur=0;unsigned connAt=0,connConfirm
 struct {bool off=false;} bt; bool btPairing(){return false;} void btPairStop(){} void btSetOff(bool){}
 std::vector<int> connRows(){return {0};} int connActiveRow(const std::vector<int>&){return 0;} void toast(const char*){}
 int constrain(int n,int lo,int hi){return n<lo?lo:n>hi?hi:n;}
-struct Btn{int event=0;bool down=false;unsigned tDown=0;int poll(int){int e=event;event=0;return e;}} bEnc,bA,bB,bPwr,bRst;
+struct Btn{int event=0;bool down=false,raw=false;unsigned tDown=0;int poll(int){int e=event;event=0;return e;}} bEnc,bA,bB,bPwr,bRst;
 void act(){assert(mhz==240);events.push_back(1);}
 void selectIndex(int n){act();sel=n;} void levelStep(bool,int){act();}
 void evtInput(const char*){assert(mhz==240);} bool companionOn(){return false;}
@@ -77,7 +77,7 @@ namespace textdatum_t{const int middle_center=0;}
 void text(const char*,int,int,int,int,int){} void delay(int){}
 struct {void fillSprite(int){}void pushSprite(int,int){}} spr;
 struct {void restart(){}} ESP;
-enum{KEY_A,KEY_B,KEY_KNOB,KEY_PWR,KEY_PWRON,KEY_RST,KEY_A_HOLD,KEY_B_HOLD,KEY_KNOB_HOLD,KEY_PWR_HOLD,KEY_RST_HOLD}; bool quickScreen(){return true;} void runKey(int){act();} bool keyHas(int,const char*){return false;} void restartNow(){act();}
+enum{KEY_A,KEY_B,KEY_KNOB,KEY_PWR,KEY_PWRON,KEY_RST,KEY_A_HOLD,KEY_B_HOLD,KEY_KNOB_HOLD,KEY_PWR_HOLD,KEY_RST_HOLD,KEY_KNOB_DBL,KEY_A_DBL,KEY_B_DBL,KEY_A_TURN,KEY_B_TURN,KEY_KNOB_TPL}; void runKey(int){act();} bool keyHas(int,const char*){return false;} void restartNow(){act();}
 '''
         cases = r'''
 void idle(){ecoEnter();assert(ecoActive&&mhz==80);events.clear();screenOff=false;dimmed=true;}
@@ -85,6 +85,7 @@ void acted(){assert(!ecoActive&&mhz==240);assert(events.size()>=2&&events[0]==24
 int main(){
  idle();encSteps=1;handleInput();acted();assert(sel==1);
  idle();bEnc.event=1;handleInput();acted();
+ S.keyN[0]=S.keyN[1]=1;
  idle();bA.event=1;handleInput();acted();
  idle();bB.event=1;handleInput();acted();
  idle();bPwr.event=1;handleInput();assert(!ecoActive&&mhz==240&&events[0]==240);assert(lastActivity==tick);assert(!screenOff);
@@ -175,10 +176,10 @@ int main(){
         periodic = ui[ui.index('static void renderEcoAnim('):ui.index('static void renderEcoClock(')]
         self.assertLess(periodic.index('if (ecoAnimFps <= 0) return;'), periodic.index('drawAnim('))
         render = ui[ui.index('static void render(const char*'):ui.index('static void uiBegin()')]
-        self.assertIn('ecoActive && ecoAnimFps == 0 && homeFrameShown && !items.empty() && items[sel].home', render)
-        # 1.19.0: the animation sits at y = HOME_ANIM_Y (centred in the full-height panel); everything around it is kept
-        for rect in ['0, 0, 320, HOME_ANIM_Y', '0, HOME_ANIM_Y, 2, 128', '130, HOME_ANIM_Y, 190, 128', '0, HOME_ANIM_Y + 128, 320, 170 - HOME_ANIM_Y - 128']:
+        self.assertIn('ecoActive && ecoAnimFps == 0 && homeFrameShown && !panelOn && homeShown()', render)
+        # 1.19.0: the animation sits at homeAnimX / homeAnimY (1.20.0: two layouts); everything around it is kept
+        for rect in ['0, 0, 320, ay', '0, ay, ax, 128', 'ax + 128, ay, 192 - ax, 128', '0, ay + 128, 320, 42 - ay']:
             self.assertIn(f'pushRegion({rect})', render)
         self.assertIn('else spr.pushSprite(0, 0)', render)
-        self.assertIn('homeFrameShown = !items.empty() && items[sel].home;', render)
+        self.assertIn('homeFrameShown = homeShown();', render)
         self.assertIn('if (ecoActive && ecoAnimFps > 0)', draw)

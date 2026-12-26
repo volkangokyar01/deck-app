@@ -207,20 +207,20 @@ static void goSleep() {
 static void selectIndex(int i) {
   int n = items.size(); if (!n) return;
   if (S.wrap) i = (i % n + n) % n; else i = constrain(i, 0, n - 1);
-  if (i != sel) { sel = i; adjust = 0; subPage = 0; connEdit = false; menuPick = false; dirty = true; evtSelect(); }
+  if (i != sel || subPage) { sel = i; adjust = 0; subPage = 0; connEdit = false; panelOn = 0; dirty = true; evtSelect(); }
 }
 static Item* curItem() { return items.empty() ? nullptr : &items[sel]; }
-// the page on screen: a page opened inside the menu counts as that page
-static uint8_t curKind() { Item* it = curItem(); if (!it) return K_APP; return it->kind == K_MENU && subPage ? subPage : it->kind; }
-static int menuItemIndex() { for (int i = 0; i < (int)items.size(); i++) if (items[i].kind == K_MENU) return i; return -1; }
-static void openPage(uint8_t k) {                // open Medya / Ses ve parlaklık / Bağlantılar inside the menu
-  int i = menuItemIndex(); if (i < 0) return;
-  if (sel != i) selectIndex(i);
-  if (subPage != k) { subPage = k; adjust = 0; connEdit = false; menuPick = false; dirty = true; evtSelect(); }
-  auto pages = menuPages();                      // the cursor waits on this page when you come back
-  for (int j = 0; j < (int)pages.size(); j++) if (pages[j] == k) menuCur = j;
+static uint8_t curKind() { return shownKind(); }
+// Medya / Ses ve parlaklık / Bağlantılar: its place in the list, or over the current item when it is not in the list
+static void openPage(uint8_t k) {
+  bool was = panelOn; panelOn = 0; adjust = 0; connEdit = false; dirty = true;
+  for (int i = 0; i < (int)items.size(); i++) if (items[i].kind == k) {
+    if (i != sel || subPage) selectIndex(i); else if (was) evtSelect();
+    return;
+  }
+  if (subPage != k || was) { subPage = k; evtSelect(); }
 }
-// A / B: an app, or a page of the menu
+// A / B: an app, or a page
 static void doLaunch(App* a);
 static void toggleMic(); static void toggleMute();
 // 1.17.0: turn the computers on — USB remote wakeup (sleeping computer on the cable) and Wake-on-LAN over Wi-Fi
@@ -235,21 +235,57 @@ static void wakeComputers() {
 static void goHome();
 static void restartNow();
 static void screenToggle();
+// 1.20.0: volume, brightness and the player in one place, from any screen; closes by itself after 6 s
+static uint32_t panelOpenedAt = 0;
+static void panelOpen() { panelOn = 1; panelAt = panelOpenedAt = millis(); hudKind = HUD_NONE; dirty = true; evtSelect(); }
+static void panelClose() { if (panelOn) { panelOn = 0; dirty = true; evtSelect(); } }
+static void mediaAction(const char* act, uint16_t key);
+static void cyclePlayer();
+// 1.20.0: a shortcut of the computer itself; {Windows, macOS} modifiers (1 Ctrl, 2 Shift, 4 Alt, 8 Win / Cmd) and key
+static void hostKey(uint8_t wm, uint8_t wk, uint8_t mm, uint8_t mk, const char* done) {
+  if (activeLink() == L_NONE) { toast("Bilgisayara bağlı değil"); return; }
+  if (S.hostMac && !mk) { toast("macOS'te yok"); return; }
+  if (S.hostMac) tap(mm, mk); else tap(wm, wk);
+  if (done) toast(done);
+}
+static void nextHost() {
+  auto H = btHosts();
+  if (H.size() < 2) { toast("Tek bilgisayar kayıtlı: Bağlantılar → Yeni cihaz", 3000); return; }
+  int i = -1; for (int k = 0; k < (int)H.size(); k++) if (bt.hasSel && !memcmp(H[k].a, bt.sel, 6)) i = k;
+  auto& h = H[(i + 1) % H.size()]; btSelect(h.a); toast(btName(h.a) + " seçildi");
+}
+static void gameToggle() {
+  bool on = !gameOn(); gameForce = on == gameAuto() ? -1 : on;
+  toast(String(on ? "Oyun modu açık" : "Oyun modu kapalı") + (gameForce >= 0 ? " · elle" : " · otomatik"));
+}
 static void quickAct(const String& id) {
   if (uint8_t t = quickToggle(id)) {                // 1.14.0: microphone / sound (headphones) on A / B
     if (t == QA_WAKE) { wakeComputers(); dirty = true; return; }
     if (t == QA_SCREEN) { screenToggle(); return; }
     if (t == QA_HOME) { goHome(); return; }
+    if (t == QA_QUICK) { if (panelOn) panelClose(); else panelOpen(); return; }
     if (t == QA_OFF) { ecoExit(); goSleep(); return; }
     if (t == QA_RESTART) { restartNow(); return; }
+    if (t >= QA_PLAY) {
+      switch (t) {
+        case QA_PLAY: mediaAction("play_pause", CC_PLAY); break;
+        case QA_NEXT: case QA_PREV: mediaAction(t == QA_NEXT ? "next" : "prev", t == QA_NEXT ? CC_NEXT : CC_PREV); if (curKind() != K_MEDIA) hudShow(t == QA_NEXT ? HUD_NEXT : HUD_PREV); break;
+        case QA_PLAYER: cyclePlayer(); break;
+        case QA_GAME: gameToggle(); break;
+        case QA_HOST: nextHost(); break;
+        case QA_LOCK: hostKey(8, 0x0F, 1 | 8, 0x14, nullptr); break;                  // Win+L · Ctrl+Cmd+Q
+        case QA_SHOT: hostKey(8, 0x46, 2 | 8, 0x20, "Ekran görüntüsü alındı"); break;  // Win+PrtSc · Shift+Cmd+3
+        case QA_CLIP: hostKey(8 | 4, 0x0A, 0, 0, "Son an kaydı istendi"); break;       // Win+Alt+G (Game Bar)
+        case QA_DESK: hostKey(8, 0x07, 0, 0x44, nullptr); break;                       // Win+D · F11
+      }
+      dirty = true; return;
+    }
     if (t == QA_MIC) { toggleMic(); if (sysLive() && sysSt.mic >= 0) toast(sysSt.mic ? "Mikrofon kapalı" : "Mikrofon açık"); }
     else { toggleMute(); toast(sysLive() && sysSt.vol >= 0 ? (sysSt.mute ? "Ses kapalı" : "Ses açık") : String("Sessiz tuşu gönderildi")); }
     dirty = true; return;
   }
   uint8_t pg = quickPage(id);
   if (!pg) { doLaunch(appById(id)); return; }
-  bool on = pg == K_MEDIA ? S.mediaOn : pg == K_SYS ? S.sysOn : S.connOn;
-  if (!on || menuItemIndex() < 0) { toast(quickPageName(pg) + " ekranı kapalı"); dirty = true; return; }
   openPage(pg);
 }
 static void screenToggle() {
@@ -258,8 +294,8 @@ static void screenToggle() {
   else { screenOff = true; setBright(0); }
 }
 static void goHome() {
-  wakeUp(); adjust = 0; connEdit = false; menuPick = false;
-  if (sel != 0) selectIndex(0); else if (subPage) { subPage = 0; evtSelect(); }
+  wakeUp(); adjust = 0; connEdit = false; panelClose();
+  selectIndex(homeIndex());
   dirty = true;
 }
 static void restartNow() {
@@ -279,8 +315,6 @@ static void runKey(uint8_t k) {
   if (off) { ecoExit(); goSleep(); }
   if (restart) restartNow();
 }
-// A / B run their own lists only where they have no page job (home, apps, Kartlar, Menü)
-static bool quickScreen() { uint8_t k = curKind(); return k != K_MEDIA && k != K_SYS && k != K_CONN; }
 static bool keyHas(uint8_t k, const char* id) { for (int i = 0; i < S.keyN[k]; i++) if (S.keys[k][i] == id) return true; return false; }
 // Power key turned the device on: its "açılınca" list runs once. "Bilgisayarı aç" waits for the Wi-Fi connection.
 static uint32_t bootWakeAt = 0;
@@ -296,14 +330,6 @@ static void bootWakeLoop() {
   if (wifiConnected()) { bootWakeAt = 0; wakeComputers(); dirty = true; }
   else if (millis() - bootWakeAt > 30000) { bootWakeAt = 0; toast("Wi-Fi bağlanamadı: bilgisayar açılamadı", 3000); dirty = true; }
 }
-// press on the menu list: first press shows the cursor, the next one opens the page under it
-static void menuPress() {
-  auto pages = menuPages(); if (pages.empty()) return;
-  menuAt = millis(); dirty = true;
-  if (!menuPick) { menuPick = true; return; }
-  openPage(pages[constrain(menuCur, 0, (int)pages.size() - 1)]);
-}
-
 /* ---------- media & system pages ---------- */
 bool volPending = false, brightPending = false;
 
@@ -329,10 +355,17 @@ static void cyclePlayer() {
   dirty = true;
 }
 
+// 1.20.0: fast turning moves further (time per click: under 45 ms twice, under 22 ms three times as far)
+static int levelBoost(int steps) {
+  static uint32_t at = 0; static bool up = false;
+  uint32_t now = millis(), per = (now - at) / max(1, abs(steps)); bool same = up == (steps > 0);
+  at = now; up = steps > 0;
+  return !same ? 1 : per < 22 ? 3 : per < 45 ? 2 : 1;
+}
 static void levelStep(bool vol, int steps) {
   int& v = vol ? sysSt.vol : sysSt.bright;
   if (sysLive() && v >= 0) {
-    v = constrain(v + steps * (vol ? 2 : 5), 0, 100);
+    v = constrain(v + steps * (vol ? 2 : 5) * levelBoost(steps), 0, 100);
     sysLocalAt = millis();
     (vol ? volPending : brightPending) = true;
   } else {                                     // no desktop app (or value unknown): send keys
@@ -362,6 +395,47 @@ static String musicPlayerForApp(const App& a) {
   return "";
 }
 
+// 1.20.0: hold a key and turn, on every screen; each key has its own turn action (A volume, B brightness, knob song by
+// default). The held key then does nothing on release (longFired). False: no key held or nothing assigned.
+static bool chordTurn(int steps) {
+  Btn* b = bEnc.down ? &bEnc : bA.down ? &bA : bB.down ? &bB : nullptr;
+  if (!b) return false;
+  uint8_t row = b == &bEnc ? KEY_KNOB_TURN : b == &bA ? KEY_A_TURN : KEY_B_TURN;
+  if (!S.keyN[row]) return false;
+  uint32_t now = millis();
+  if (b == &bEnc && !b->longFired && now - b->tDown < 120) return true;   // the knob moved a little while being pressed
+  b->longFired = true;
+  const String& id = S.keys[row][0]; uint8_t k = curKind();
+  if (id == "__ttrack") {
+    static uint32_t skipAt = 0;
+    if (now - skipAt < 350) return true;                                  // one song per flick
+    skipAt = now;
+    mediaAction(steps > 0 ? "next" : "prev", steps > 0 ? CC_NEXT : CC_PREV);
+    if (panelOn) panelAt = now; else if (k != K_MEDIA) hudShow(steps > 0 ? HUD_NEXT : HUD_PREV);
+    return true;
+  }
+  if (id == "__tdeck") {                                                  // the deck's own light, until it restarts
+    S.brightness = constrain(S.brightness + steps * 5, 5, 100); setBright(S.brightness); hudShow(HUD_DECK); dirty = true;
+    return true;
+  }
+  if (id == "__tseek" || id == "__tscroll" || id == "__tzoom") {
+    bool up = steps > 0;
+    if (activeLink() == L_NONE) { toast("Bilgisayara bağlı değil"); dirty = true; return true; }
+    for (int i = 0; i < min(abs(steps), 4); i++) {
+      if (id == "__tseek") tap(0, up ? 0x4F : 0x50);                      // right / left arrow
+      else if (id == "__tscroll") tap(0, up ? 0x4E : 0x4B);               // Page Down / Up
+      else tap(S.hostMac ? 8 : 1, up ? 0x57 : 0x56);                      // Ctrl / Cmd with keypad + / -
+    }
+    return true;
+  }
+  bool vol = id == "__tvol";
+  if (panelOn) { panelOn = vol ? 1 : 2; panelAt = now; }
+  else if (k == K_SYS) { if (adjust) adjust = vol ? 1 : 2; }
+  else hudShow(vol ? HUD_VOL : HUD_BRIGHT);
+  levelStep(vol, steps);
+  return true;
+}
+
 static void doLaunch(App* a) {
   if (!a) return;
   const Launch& L = a->launch;
@@ -369,13 +443,12 @@ static void doLaunch(App* a) {
   // apps are opened only by the desktop app (system call); no Win+R / Start / Spotlight typing unless enabled
   if (direct && !companionOn() && !S.kbFallback) { toast("Game Deck uygulaması açık değil"); dirty = true; return; }
   if (activeLink() == L_NONE && !companionOn()) { toast("Bilgisayara bağlı değil"); dirty = true; return; }
-  bool onApp = !items.empty() && items[sel].kind == K_APP && items[sel].app == a;
-  if (onApp) {
-    for (int i = 0; i <= 8; i++) { launchP = i / 8.0f; render(linkName()); delay(25); }
-  } else { toast(a->name + " açılıyor"); render(linkName()); }
-  bool ok;
-  if (companionOn() && direct) { evtLaunch(a); ok = true; }   // desktop app opens it directly, no keystrokes
-  else ok = runLaunch(a->launch, a->name);
+  bool onApp = !items.empty() && !subPage && items[sel].kind == K_APP && items[sel].app == a;
+  bool ok = true, sent = companionOn() && direct;
+  if (sent) evtLaunch(a);                                       // desktop app opens it directly; 1.20.0: before the ring, not after it
+  if (!onApp) { toast(a->name + " açılıyor"); render(linkName()); }
+  else for (int i = sent ? 0 : 4; i <= (sent ? 6 : 4); i++) { launchP = i / 6.0f; render(linkName()); delay(12); }
+  if (!sent) ok = runLaunch(a->launch, a->name);
   launchP = -1;
   if (!ok) toast("Bilgisayara bağlı değil");
   else if (S.mediaOn) {
@@ -422,7 +495,7 @@ static void connPoll() {
   uint32_t now = millis();
   if (bt.pairUntil && !btPairing()) { btPairStop(); toast("Eşleştirme süresi doldu"); dirty = true; }
   if (connEdit && now - connAt > 20000) { connEdit = false; connConfirmAt = 0; dirty = true; }
-  if (menuPick && now - menuAt > 15000) { menuPick = false; dirty = true; }
+  if (panelOn && now - panelAt > 6000) panelClose();                  // 1.20.0: quick panel closes by itself
   uint8_t e = bt.evt;
   if (e) {
     bt.evt = BTE_NONE;
@@ -467,82 +540,109 @@ static void onPress() {
   switch (curKind()) {
     case K_HOME: runKey(KEY_KNOB); break;                     // 1.18.0: list of actions (was one app)
     case K_MEDIA: mediaAction("play_pause", CC_PLAY); break;
-    case K_SYS: adjust = adjust == 1 ? 2 : 1; adjustAt = millis(); dirty = true; break;   // volume ↔ brightness
+    case K_SYS: adjust = adjust == 2 ? 0 : adjust + 1; adjustAt = millis(); dirty = true; break;   // volume → brightness → done (1.20.0)
     case K_WIDGETS: break;
     case K_CONN: connPress(); break;
-    case K_MENU: menuPress(); break;
     default: doLaunch(it.app);
   }
 }
 
+// A and B (1.20.0): what is assigned to them works on every screen, 1.20.3 also in the quick panel. Left to the page: A on
+// Bağlantılar (Bluetooth on / off) and keys with nothing assigned. A press waits for a second one only when the key has a
+// double-press list; a hold list runs at 0.6 s, or on release when the key also has a hold-and-turn action.
+static void keySingle(bool isA) {
+  uint8_t k = curKind(), row = isA ? KEY_A : KEY_B;
+  if (panelOn && !S.keyN[row]) { if (isA) mediaAction("play_pause", CC_PLAY); else mediaAction("next", CC_NEXT); }
+  else if (!panelOn && isA && k == K_CONN && bleStarted) { btSetOff(!bt.off); connEdit = false; toast(bt.off ? "Bluetooth kapandı" : "Bluetooth açıldı"); dirty = true; }
+  else if (S.keyN[row]) runKey(row);
+  else if (k == K_MEDIA) { if (isA) mediaAction("prev", CC_PREV); else mediaAction("next", CC_NEXT); }
+  else if (k == K_SYS) { if (isA) toggleMute(); else toggleMic(); if (adjust) adjustAt = millis(); }
+}
+static void keyPoll(bool isA) {
+  Btn& b = isA ? bA : bB;
+  static uint32_t pend[2] = { 0, 0 }; uint32_t& p = pend[isA ? 0 : 1];
+  uint32_t now = millis();
+  uint8_t hold = isA ? KEY_A_HOLD : KEY_B_HOLD, dbl = isA ? KEY_A_DBL : KEY_B_DBL;
+  bool mute = isA && !S.keyN[hold] && (panelOn || curKind() == K_MEDIA), held = mute || S.keyN[hold];
+  bool late = held && S.keyN[isA ? KEY_A_TURN : KEY_B_TURN];
+  int e = b.poll(held && !late ? 600 : 0);
+  if (panelOn && (e || p)) panelAt = now;
+  if (e == 1 && late && now - b.tDown >= 600) e = 2;
+  if (e == 2) {
+    p = 0; wakeUp(); evtInput(isA ? "a_hold" : "b_hold");
+    if (mute) { toggleMute(); dirty = true; } else runKey(hold);
+  } else if (e == 1) {
+    wakeUp();
+    if (p) { p = 0; evtInput(isA ? "a_dbl" : "b_dbl"); runKey(dbl); return; }
+    evtInput(isA ? "a" : "b");
+    if (S.keyN[dbl]) p = now | 1; else keySingle(isA);
+  }
+  if (p && now - p >= 280 && !b.raw) { p = 0; keySingle(isA); }
+}
+
 static void handleInput() {
   // encoder
+  static const uint32_t DBL_MS = 280;            // second press within this time = double press
+  static uint32_t pressPendingAt = 0;            // a press that may still become a double press
+  // 1.20.2: three presses in a row (default: game mode) on home, apps, Kartlar and Medya. The quick panel opens at the
+  // second press as before and closes again at the third; only Medya's player change waits for a possible third press.
+  static uint32_t taps = 0, tapAt = 0, playerPendingAt = 0;
   int steps; noInterrupts(); steps = encSteps; encSteps = 0; interrupts();
   if (steps) {
+    taps = 0;
+    if (playerPendingAt) { playerPendingAt = 0; cyclePlayer(); }
     if (!wakeUp()) {
       if (S.encRev) steps = -steps;
-      uint8_t k = curKind();
-      // 1.13.4: on Medya and Ses ve parlaklık the knob works inside the page right away; leave with a long press (or idle)
-      if (k == K_MEDIA) { adjust = 1; levelStep(true, steps); }
-      else if (k == K_SYS) { if (!adjust) adjust = 1; levelStep(adjust == 1, steps); }
-      else if (menuPick && k == K_MENU) {
-        int n = menuPages().size(); menuCur = constrain(menuCur + steps, 0, max(0, n - 1)); menuAt = millis(); dirty = true;
-      }
-      else if (k == K_CONN) {                                      // 1.13.5: the knob moves the row cursor right away, like Medya / Ses
-        if (bleStarted && !bt.off && !btPairing()) {
-          auto rows = connRows(); int n = rows.size();
-          if (!connEdit) { connEdit = true; connCur = connActiveRow(rows); }
+      if (chordTurn(steps)) {}
+      else if (panelOn) { levelStep(panelOn == 1, steps); panelAt = millis(); }
+      else {
+        if (pressPendingAt) { pressPendingAt = 0; onPress(); }      // press, then turn: the press belongs to the item before the turn
+        uint8_t k = curKind();
+        // 1.20.0: turning goes on to the next screen everywhere; only after a press it works inside the page
+        if (k == K_SYS && adjust) levelStep(adjust == 1, steps);
+        else if (k == K_CONN && connEdit) {
+          int n = connRows().size();
           connCur = constrain(connCur + steps, 0, n - 1); connAt = millis(); connConfirmAt = 0; dirty = true;
         }
+        else { int i = sel; for (int s = 0; s < abs(steps); s++) i = wheelStep(i, steps > 0 ? 1 : -1); selectIndex(i); }
       }
-      else if (subPage && steps < 0) { subPage = 0; adjust = 0; connEdit = false; menuPick = true; menuAt = millis(); dirty = true; evtSelect(); }   // left: back to the menu list
-      else { int i = sel; for (int s = 0; s < abs(steps); s++) i = wheelStep(i, steps > 0 ? 1 : -1); selectIndex(i); }
       evtInput(steps > 0 ? "cw" : "ccw");
     }
   }
-  // double press on the media page switches the player (only when the desktop app can target one)
-  static uint32_t pressPendingAt = 0;
+  // double press: on Medya the next player (only when the desktop app can target one), on home / apps / Kartlar the
+  // knobDbl list (1.20.0, default: quick panel). Without a single-press job the first press already does it.
   uint32_t now = millis();
   int e = bEnc.poll(700);
   if (e == 1) {
     if (!wakeUp()) {
       evtInput("press");
-      if (curKind() == K_MEDIA && companionOn()) {
-        if (pressPendingAt && now - pressPendingAt < 330) { pressPendingAt = 0; cyclePlayer(); }
-        else pressPendingAt = now;
-      } else onPress();
+      uint8_t k = curKind();
+      bool plain = k == K_HOME || k == K_APP || k == K_WIDGETS;
+      bool dbl = k == K_MEDIA ? companionOn() : plain && S.keyN[KEY_KNOB_DBL];
+      bool more = taps && now - tapAt < 350;
+      if (more) taps++; else taps = S.keyN[KEY_KNOB_TPL] && !panelOn && (plain || k == K_MEDIA) ? 1 : 0;
+      tapAt = now;
+      if (taps == 3) { taps = 0; pressPendingAt = playerPendingAt = 0; panelClose(); runKey(KEY_KNOB_TPL); }
+      else if (panelOn) { if (now - panelOpenedAt > 350) { panelOn = panelOn == 1 ? 2 : 1; panelAt = now; dirty = true; } }   // not the 2nd click of a double press
+      else if (dbl && plain && (k == K_WIDGETS || (k == K_HOME && !S.keyN[KEY_KNOB]))) runKey(KEY_KNOB_DBL);
+      else if (dbl && pressPendingAt && now - pressPendingAt < DBL_MS) { pressPendingAt = 0; if (k != K_MEDIA) runKey(KEY_KNOB_DBL); else if (taps) playerPendingAt = now ? now : 1; else cyclePlayer(); }
+      else if (dbl) pressPendingAt = now ? now : 1;
+      else onPress();
     }
-  } else if (e == 2 && curKind() == K_HOME && S.keyN[KEY_KNOB_HOLD]) {   // 1.18.1: own long-press list on home
+  } else if (e == 2 && panelOn) { wakeUp(); panelClose(); }        // hold: close the quick panel, stay on the page under it
+  else if (e == 2 && curKind() == K_HOME && S.keyN[KEY_KNOB_HOLD]) {   // 1.18.1: own long-press list on home
     wakeUp(); pressPendingAt = 0; runKey(KEY_KNOB_HOLD);
   } else if (e == 2) {
     // hold the knob: home, from every screen (1.10.0); open modes (volume, cursor) close on the way
     wakeUp(); pressPendingAt = 0;
-    adjust = 0; connEdit = false; connConfirmAt = 0; menuPick = false;
-    if (sel != 0) selectIndex(0);
-    else if (subPage) { subPage = 0; evtSelect(); }
+    adjust = 0; connEdit = false; connConfirmAt = 0;
+    selectIndex(homeIndex());
     dirty = true;
   }
-  if (pressPendingAt && now - pressPendingAt >= 330) { pressPendingAt = 0; onPress(); }
+  if (pressPendingAt && now - pressPendingAt >= DBL_MS) { pressPendingAt = 0; onPress(); }
+  if (playerPendingAt && now - playerPendingAt >= 350) { playerPendingAt = 0; cyclePlayer(); }
 
-  // A / B: hold on the media page = mute (A) / volume mode (B); elsewhere a hold acts like a press
-  int a = bA.poll(600);
-  if (a == 2 && curKind() == K_MEDIA && !wakeUp()) { evtInput("a_hold"); toggleMute(); dirty = true; }
-  else if (a == 2 && S.keyN[KEY_A_HOLD] && quickScreen() && !wakeUp()) { evtInput("a_hold"); runKey(KEY_A_HOLD); }   // 1.18.1
-  else if ((a == 1 || a == 2) && !wakeUp()) {
-    evtInput("a"); uint8_t k = curKind();
-    if (k == K_MEDIA) mediaAction("prev", CC_PREV);
-    else if (k == K_SYS) { toggleMute(); adjustAt = now; }
-    else if (k == K_CONN && bleStarted) { btSetOff(!bt.off); connEdit = false; toast(bt.off ? "Bluetooth kapandı" : "Bluetooth açıldı"); dirty = true; }
-    else runKey(KEY_A);
-  }
-  int b = bB.poll(600);
-  if (b == 2 && S.keyN[KEY_B_HOLD] && quickScreen() && !wakeUp()) { evtInput("b_hold"); runKey(KEY_B_HOLD); }   // 1.18.1
-  else if ((b == 1 || b == 2) && !wakeUp()) {          // 1.13.4: no volume mode any more, a B hold is a press everywhere
-    evtInput("b"); uint8_t k = curKind();
-    if (k == K_MEDIA) mediaAction("next", CC_NEXT);
-    else if (k == K_SYS) { toggleMic(); if (adjust) adjustAt = now; }
-    else runKey(KEY_B);
-  }
+  keyPoll(true); keyPoll(false);
 
   // 1.18.0: power and reset run their own lists on a short press; the 2 s holds stay fixed (off / restart)
   int p = bPwr.poll(2000);
@@ -566,10 +666,10 @@ static void handleInput() {
 
 static void applySideEffects() {
   applyTheme(effectiveLight());
-  buildItems(); adjust = 0; encDet = S.encDetent;
+  buildItems(); adjust = 0; panelOn = 0; hudKind = HUD_NONE; encDet = S.encDetent;
   mediaTarget = S.mediaPlayer;
   if (companionOn()) evtMedia("select");       // keep the desktop app on the same player
-  if (sel >= (int)items.size()) sel = 0;
+  if (sel >= (int)items.size()) sel = homeIndex();
   lcd.setRotation(S.flip ? 3 : 1);
   if (!screenOff && !dimmed) { curBright = -1; setBright(S.brightness); }
   if (S.conn != 1 && !bleStarted) bleBegin(S.name);
@@ -622,7 +722,7 @@ void setup() {
   loadAnim(anim); loadAnim(animLight);
   buildItems();
   mediaTarget = S.mediaPlayer;
-  if (S.homeOn) sel = 0;
+  sel = homeIndex();
 
   uiBegin();
   render("none");
@@ -664,9 +764,13 @@ void loop() {
   if (now - tStatus > 5000) { tStatus = now; evtStatus(); if (!ecoActive) dirty = true; }
   Link l = activeLink(); if (l != lastLink) { lastLink = l; dirty = true; evtStatus(); }
   static uint8_t lastIcons = 0xFF; static uint32_t tIcons = 0;   // home BT / Wi-Fi icons (1.13.1), also in eco mode
-  if (now - tIcons >= 500) { tIcons = now; uint8_t ic = btIconState() | wifiIconState() << 2; if (ic != lastIcons) { lastIcons = ic; if (!items.empty() && items[sel].home) dirty = true; } }
+  if (now - tIcons >= 500) { tIcons = now; uint8_t ic = btIconState() | wifiIconState() << 2; if (ic != lastIcons) { lastIcons = ic; if (homeShown()) dirty = true; } }
 
-  bool onHome = !items.empty() && items[sel].home;
+  // 1.20.0: game started or ended → automatic again; the home screen changes its layout
+  static bool gameSeen = false, gameWas = false;
+  if (gameAuto() != gameSeen) { gameSeen = gameAuto(); gameForce = -1; }
+  if (gameOn() != gameWas) { gameWas = gameOn(); homeFrameShown = false; dirty = true; }
+  bool onHome = homeShown();
   bool onWidgets = curKind() == K_WIDGETS;
   if (statsDirty) { statsDirty = false; if (onHome || onWidgets) dirty = true; }
 
@@ -676,19 +780,19 @@ void loop() {
   if (brightPending && now - brightSentAt >= 200) { brightPending = false; brightSentAt = now; evtSys("bright", sysSt.bright); }
   if (adjust && now - adjustAt > 6000) { adjust = 0; dirty = true; }
   uint8_t kind = curKind();
-  bool onPage = kind == K_MEDIA || kind == K_SYS;
-  if (mediaDirty) { mediaDirty = false; if (onPage) dirty = true; }
+  bool onPage = kind == K_MEDIA || kind == K_SYS || panelOn;
+  if (mediaDirty) { mediaDirty = false; if (onPage || homeShown()) dirty = true; }
 
   // idle handling
   uint32_t idle = (now - lastActivity) / 1000;
-  if (S.homeOn && !(S.mediaStay && curKind() == K_MEDIA) && curKind() != K_WIDGETS && S.returnAfter > 0 && idle >= (uint32_t)S.returnAfter && sel != 0 && !items.empty() && items[0].home) { selectIndex(0); }
+  if (S.homeOn && !(S.mediaStay && curKind() == K_MEDIA) && curKind() != K_WIDGETS && S.returnAfter > 0 && idle >= (uint32_t)S.returnAfter && !items.empty() && !homeShown() && items[homeIndex()].home) { selectIndex(homeIndex()); }
   // dimming / auto power-off: separate settings on cable (USB host or charger) and on battery, 0 = off
   bool onCable = extPower;
   int dimLimit = onCable ? S.dimAfterUsb : S.dimAfter, sleepLimit = onCable ? S.sleepAfterUsb : S.sleepAfter;
   int dimLevel = onCable ? S.dimLevelUsb : S.dimLevel;
   ecoAnimFps = min(S.animFps, onCable ? S.ecoFpsUsb : S.ecoFps);
   int ecoLimit = onCable ? S.ecoAfterUsb : S.ecoAfter;
-  bool ecoBlocked = protoTransferBusy() || adjust || (toastUntil && now <= toastUntil) || mailActive();
+  bool ecoBlocked = protoTransferBusy() || adjust || (toastUntil && now <= toastUntil) || mailActive() || panelOn || hudActive();
   if (ecoActive && (ecoLimit <= 0 || adjust || (toastUntil && now <= toastUntil) || mailActive())) ecoSuspend();
   if (!ecoActive && !ecoBlocked && ecoLimit > 0 && idle >= (uint32_t)ecoLimit) ecoEnter();
   if (dimmed && dimLimit <= 0) { dimmed = false; setBright(S.brightness); }          // switched to a source with dimming off
@@ -696,7 +800,7 @@ void loop() {
   if (!screenOff && dimmed) setBright(max(5, S.brightness * dimLevel / 100));
   if (sleepLimit > 0 && idle >= (uint32_t)sleepLimit && !mailActive()) goSleep();
 
-  onHome = !items.empty() && items[sel].home;
+  onHome = homeShown();
   bool mailOn = mailActive();
   static bool mailWas = false;
   if (mailOn != mailWas) { mailWas = mailOn; dirty = true; }   // note shown or gone: redraw the whole screen
@@ -711,10 +815,16 @@ void loop() {
   if (bits != liveBits) { liveBits = bits; dirty = true; }
   bool toastExpired = toastUntil && now > toastUntil;
   if (toastExpired) { toastUntil = 0; dirty = true; }
+  if (hudKind && !hudActive()) { hudKind = HUD_NONE; dirty = true; }
+  // 1.20.0: between the full redraws only the animation square is drawn and sent (about a third of the pixels, no text)
+  bool animOnly = animate && homeFrameShown && !toastUntil && !hudKind && !panelOn;
+  static uint32_t tFull = 0;
   if (!screenOff) {
-    if (dirty || (!ecoActive && ((animate && now - tFrame >= 40) || (onPage && now - tFrame >= 250) || ((onHome || onWidgets) && now - tFrame >= 1000) || (mailOn && now - tFrame >= 250)))) {
-      tFrame = now; dirty = false; crumbSet("render"); render(linkName()); crumbClear();
-    } else if (ecoActive) {
+    if (dirty || (!ecoActive && ((animate && !animOnly && now - tFrame >= 40) || (onPage && now - tFrame >= 250) || ((onHome || onWidgets) && now - tFull >= 1000) || (mailOn && now - tFrame >= 250)))) {
+      tFrame = tFull = now; dirty = false; crumbSet("render"); render(linkName()); crumbClear();
+    } else if (!ecoActive) {
+      if (animOnly && now - tFrame >= 40) { tFrame = now; renderHomeAnim(now); }
+    } else {
       if (animate && ecoAnimFps > 0 && now - tFrame >= (uint32_t)(1000 / ecoAnimFps)) { tFrame = now; renderEcoAnim(now); }
       if (clockChanged) renderEcoClock();
     }

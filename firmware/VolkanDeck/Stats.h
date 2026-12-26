@@ -18,6 +18,7 @@ struct Stats {
   struct { float usd = NAN, eur = NAN, usdChg = NAN, eurChg = NAN; uint32_t at = 0; } fx;
   struct { float fps = NAN, low = NAN; String app; uint32_t at = 0; } fps;   // 1.16.0: in-game FPS (Windows, PresentMon)
   struct { float used = NAN, total = NAN; uint32_t at = 0; } ram;            // 1.19.0: memory in use / installed, GB
+  struct { bool on = false; String app; uint32_t at = 0; } game;             // 1.20.0: the desktop app sees a game in front
   int64_t epoch = 0; int32_t tz = 0; uint32_t timeAt = 0;   // UTC seconds + local offset, at millis() timeAt
   Hist cpuT, gpuT, netD, fpsH, ramH;
 } st;
@@ -30,6 +31,10 @@ static bool netFresh() { return fresh(st.net.at, 5000); }
 static bool wxFresh() { return fresh(st.wx.at, 2 * 3600000UL); }
 static bool fxFresh() { return fresh(st.fx.at, 2 * 3600000UL); }
 static bool fpsFresh() { return fresh(st.fps.at, 15000); }   // 1.16.1: a late stats packet must not blank the card
+// Game mode: follows the desktop app; __game turns it over by hand until the app's own answer changes
+static int8_t gameForce = -1;                               // -1 automatic, 0 off, 1 on
+static bool gameAuto() { return fresh(st.game.at, 20000) && st.game.on; }
+static bool gameOn() { return gameForce >= 0 ? gameForce : gameAuto(); }
 static bool ramFresh() { return fresh(st.ram.at, 10000); }
 
 // Local time (1.11.0, no Wi-Fi): every "time" from the desktop app also sets the chip's own clock
@@ -96,6 +101,10 @@ static void parseStats(JsonObjectConst d) {
     if (isnan(f) && !isnan(st.fps.fps) && st.fps.at && millis() - st.fps.at < 3000) { /* keep */ }
     else { st.fps.fps = f; st.fps.low = num(o["low"]); st.fps.app = (const char*)(o["app"] | ""); st.fps.at = millis() | 1; }
     if (!isnan(f)) st.fpsH.push(f);
+  }
+  if (d["game"].is<JsonObjectConst>()) {                // 1.20.0
+    JsonObjectConst o = d["game"];
+    st.game.on = o["on"] | false; st.game.app = (const char*)(o["app"] | ""); st.game.at = millis() | 1;
   }
   if (d["ram"].is<JsonObjectConst>()) {                 // 1.19.0
     JsonObjectConst o = d["ram"];

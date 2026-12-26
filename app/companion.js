@@ -30,12 +30,13 @@
     try { renderUpdate(await deck.applyUpdate()); } catch (err) { toast('Güncelleme yüklenemedi: ' + err.message); }
   } }, 'Güncelle ve yeniden başlat');
   const updateRepo = el('button', { class: 'btn', hidden: true, onclick: () => deck.openUpdateRepo() }, 'GitHub sayfasını aç');
-  const updateBox = el('div', { class: 'panel', id: 'appUpdate', style: 'scroll-margin-top:16px' },
-    el('div', { class: 'panel-h' }, el('h2', {}, 'Uygulama güncellemesi'), updateStatus),
-    el('div', { class: 'panel-b' }, updateNotice, updateDetail, updateMessage,
-      el('label', { class: 'sw' }, el('span', {}, 'Sadece yayınlanan sürümler', el('small', {}, 'Kapalıysa her yeni değişiklik gelir (main).')), updateChannel),
-      el('div', { class: 'row' }, updateCheck, updateApply, updateRepo)));
-  document.getElementById('devSystem').prepend(updateBox);
+  const updateBox = el('div', { id: 'appUpdate', style: 'scroll-margin-top:16px' },
+    el('div', { class: 'updhead' }, el('b', {}, 'Uygulama'), updateStatus),
+    updateNotice, updateDetail, updateMessage, el('div', { class: 'row' }, updateCheck, updateApply, updateRepo));
+  document.getElementById('updApp').append(updateBox);
+  document.getElementById('devAdvApp').append(el('div', { class: 'panel', id: 'cardChannel' }, el('div', { class: 'panel-h' }, el('h2', {}, 'Güncelleme kanalı')),
+    el('div', { class: 'panel-b' }, el('label', { class: 'sw' }, el('span', {}, 'Sadece yayınlanan sürümler', el('small', {}, 'Kapalıysa her yeni değişiklik gelir (main).')), updateChannel))));
+  const extras = document.getElementById('extrasApp');
   function openUpdates() {
     document.querySelector('nav.tabs button[data-view="device"]')?.click();
     updateBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -60,6 +61,7 @@
     updateCheck.disabled = working; updateChannel.disabled = working; updateChannel.checked = s.releasesOnly;
     updateApply.disabled = working || !s.packaged || !s.available || s.needsInstaller;
     updateApply.textContent = !s.packaged ? 'Geliştirme modunda yükleme kapalı' : s.phase === 'downloading' ? 'İndiriliyor…' : s.phase === 'installing' ? 'Kuruluyor…' : 'Güncelle ve yeniden başlat';
+    updateApply.hidden = !s.available && !working;
     updateRepo.hidden = !s.needsInstaller;
     if (s.receipt && !updateNoticeShown) {
       updateNoticeShown = true;
@@ -78,7 +80,11 @@
   // 2026-10-10: after a Bluetooth link drops (deck restarted or switched off and on) try again every 4 s for 3 minutes,
   // instead of the slow back-off, so the app is back by itself without being restarted
   let bleFastUntil = 0, connectingAt = 0;
-  window.onBleDropped = () => { bleFails = 0; bleTriedAt = 0; bleFastUntil = Date.now() + 180e3; };
+  // 2026-12-26, measured on the deck (Windows): connecting within about half a second after the drop works every time;
+  // 1.2 s or later Windows never gives this process the services again. So the first try starts at once and goes
+  // straight to the deck: no USB look, no pairing question.
+  let bleQuick = false;
+  window.onBleDropped = () => { bleFails = 0; bleTriedAt = 0; bleFastUntil = Date.now() + 180e3; bleQuick = true; setTimeout(() => deck.connectNow?.(), 0); };
   // 2026-10-22: the scan did not see the deck at all (switched off when the computer started, out of range)
   const bleUnseen = () => typeof bleLastErr !== 'undefined' && !!bleLastErr?.unseen;
   // the window is opened while not connected: try now instead of at the end of the wait
@@ -143,6 +149,14 @@
     if (r?.ok) { log('er', '  Bluetooth: uygulama yeniden başlatılıyor'); return; }
     if (r?.reason === 'focused') serialNote('Bluetooth bağlantısı takıldı. Pencereden çıkınca uygulama kendini yeniden başlatır (ya da kapatıp aç). Sık oluyorsa bilgisayarın Bluetooth adaptörünü çıkarıp tak.');
   };
+  // 2026-12-26: react to the cable at once instead of at the next 3 s round. Through the main process: a Bluetooth
+  // scan needs its user gesture. Unplugged: 2.5 s first, a deck that only restarted is back on USB by then.
+  navigator.serial?.addEventListener?.('connect', () => { for (const ms of [50, 600]) setTimeout(() => { if (!port || port.isBle) deck.connectNow?.(); }, ms); });
+  navigator.serial?.addEventListener?.('disconnect', () => {
+    if (cfg.device.connection === 'usb') return;
+    deck.blePaired?.(cfg.device.name || 'Game Deck').catch(() => {});   // the slow Windows question, asked meanwhile
+    setTimeout(() => { if (!port && !connecting && !busy) { bleTriedAt = 0; deck.connectNow?.(); } }, 2500);
+  });
   window.__deckAutoConnect = async () => {
     // stuck rule: 120 s is above the slowest attempt that still makes progress (USB try, blePaired up to 15-20 s,
     // Bluetooth steps up to ~75 s with their own time limits). Also covers an attempt started by a click / at load
@@ -155,8 +169,14 @@
     }
     // connectRun: a "USB ile bağlan" click is connecting right now
     if (connecting || busy || (typeof connectRun === 'function' && connectRun()) || (port && !port.isBle)) return;
-    connecting = true; connectingAt = Date.now(); const me = ++autoRun;
+    connecting = true; connectingAt = Date.now(); const me = ++autoRun, quick = bleQuick && !port && cfg.device.connection !== 'usb' && typeof lastBleDev !== 'undefined' && !!lastBleDev;
+    bleQuick = false;
     try {
+      if (quick) {
+        bleTriedAt = Date.now();
+        if (await connect(true, true) !== 'busy' && !port) bleFails++;
+        await bleWedgeCheck();
+      }
       if (port) {                                               // on Bluetooth: move to USB as soon as the cable is here
         if (!(await usbDeck())) { usbBusyNote = false; return; }
         if (!(await usbOpenable())) {
@@ -166,7 +186,7 @@
         usbBusyNote = false;
         log('', '  Kablo bağlı: USB\'ye geçiliyor'); await disconnect();
       }
-      await connect(true);                                      // USB always first
+      if (!port) await connect(true);                           // USB always first
       // No cable to this computer: the deck's Bluetooth data channel
       // after failed tries wait longer (12 s, 30 s, 1 min, then 5 min) so Windows isn't asked to pair over and over
       // a deck this app already reached is tried directly (no scan, no pairing prompt): every 15 s at most
@@ -237,7 +257,7 @@
     const on = !!(port && deviceInfo);
     deck.status({ connected: on, direct: on && direct, mail: on && !!deviceInfo.fw && verGE(deviceInfo.fw, MAIL_FW), text: on ? (deviceInfo.name || 'Game Deck') + (deviceInfo.fw ? ' · v' + deviceInfo.fw : '') + (port.isBle ? ' · Bluetooth' : '') : 'Bağlı değil' });
     const ct = document.getElementById('connText');
-    if (on && ct) ct.textContent = (deviceInfo.name || 'Cihaz') + (deviceInfo.fw ? ' · v' + deviceInfo.fw : '') + (port.isBle ? ' · Bluetooth' : '') + (direct ? ' · doğrudan açma' : '');
+    if (on && ct) ct.textContent = (deviceInfo.name || 'Cihaz') + (deviceInfo.fw ? ' · v' + deviceInfo.fw : '') + (port.isBle ? ' · Bluetooth' : '');
   }
 
   /* ---- the deck asked us to open an app ---- */
@@ -264,6 +284,7 @@
     function renderSensorButtons() {
       sensorButton.disabled = sensorWorking; sensorRemove.disabled = sensorWorking;
       sensorRemove.hidden = !sensorInstalled;
+      exNow('sensorPanel', sensorWorking ? 'İşlem sürüyor…' : !sensorInstalled ? 'Kurulu değil' : !sensorFps ? 'FPS eksik' : sensorFpsOld ? 'Güncelleme var' : 'Kurulu');
       sensorButton.textContent = !sensorInstalled ? 'CPU sıcaklığı ve FPS için kur' : !sensorFps ? 'Oyun FPS ölçümünü ekle' : sensorFpsOld ? 'FPS ölçümünü güncelle' : 'Sensör kurulumunu yenile';
     }
     async function performSensorAction(remove) {
@@ -291,13 +312,11 @@
     }
     const sensorButton = el('button', { class: 'btn', onclick: () => askSensorConsent(false) }, 'CPU sıcaklığı için sürücüyü kur');
     const sensorRemove = el('button', { class: 'btn', hidden: true, onclick: () => askSensorConsent(true) }, 'Sensör sürücüsünü kaldır');
-    const sensorBox = el('div', { class: 'panel', id: 'sensorPanel' },
-      el('div', { class: 'panel-h' }, el('h2', {}, 'CPU sıcaklığı ve oyun FPS')),
-      el('div', { class: 'panel-b' }, sensorNote, el('div', { class: 'row' }, sensorButton, sensorRemove), sensorConsent,
-        el('p', { class: 'hint' }, 'PawnIO sürücüsü, Intel PresentMon ve yalnız okuma yapan iki oturum açılış görevi kurulur. Kurmazsan CPU yükü çalışır; sıcaklık ve FPS “—” görünür. FPS kartı ön plandaki oyunun FPS\'ini gösterir.')));
+    const sensorBox = exRow('sensorPanel', 'activity', 'CPU sıcaklığı ve oyun FPS', '', sensorNote, el('div', { class: 'row' }, sensorButton, sensorRemove), sensorConsent,
+      el('p', { class: 'hint' }, 'Kurmazsan CPU yükü çalışır; sıcaklık ve FPS “—” görünür.'));
     // FPS diagnostics (2026-10-12): which step is missing when the card stays empty
     const fpsLine = el('p', { class: 'hint mono', style: 'white-space:pre-line' }, '');
-    sensorBox.querySelector('.panel-b').append(fpsLine);
+    sensorBox.querySelector('.exbody').append(fpsLine);
     window.onFpsInfo = (info, fps) => {
       if (!sensorInstalled) { fpsLine.textContent = ''; return; }
       if (!sensorFps) { fpsLine.textContent = 'FPS: PresentMon kurulu değil → “Oyun FPS ölçümünü ekle”.'; return; }
@@ -310,7 +329,7 @@
       lines.push('Karta giden: ' + (fps && fps.fps != null ? Math.round(fps.fps) + ' fps · ' + fps.app : 'yok'));
       fpsLine.textContent = lines.join('\n');
     };
-    updateBox.after(sensorBox);
+    extras.append(sensorBox); renderSensorButtons();
     const revision = sensorStatusRevision;
     deck.sensorStatus().then(s => {
       if (revision !== sensorStatusRevision) return;
@@ -339,7 +358,6 @@
         if (!r || !r.ok) { const msg = 'Outlook açılamadı: ' + (r && r.error || 'bilinmeyen hata'); log('er', '  ' + msg); toast(msg); deck.notify('Game Deck', msg); }
       } catch (e) { log('er', '  Outlook açılamadı: ' + e.message); }
     };
-    const status = el('span', { class: 'fwstate', role: 'status', 'aria-live': 'polite' });
     const on = el('input', { type: 'checkbox', onchange: e => setMail({ enabled: e.target.checked }) });
     const subject = el('input', { type: 'checkbox', onchange: e => setMail({ subject: e.target.checked }) });
     const seconds = el('select', { onchange: e => setMail({ seconds: Number(e.target.value) }) });
@@ -349,17 +367,14 @@
       sendRaw(noteFor(OS === 'win32' && mail.settings.subject ? 'Deneme: Game Deck bildirimi' : '', mail.state.unread, 1));
       toast('Deneme bildirimi gönderildi');
     } }, 'Deneme bildirimi');
-    const box = el('div', { class: 'panel', id: 'mailPanel' },
-      el('div', { class: 'panel-h' }, el('h2', {}, 'Outlook bildirimi'), status),
-      el('div', { class: 'panel-b' },
-        el('label', { class: 'sw' }, el('span', {}, 'Yeni postada cihazda bildirim', el('small', {}, 'A, B ya da döndürgece basınca Outlook bilgisayarda açılır; çevirince kapanır.')), on),
-        OS === 'win32' ? el('label', { class: 'sw' }, el('span', {}, 'Konuyu göster', el('small', {}, 'Postanın konu satırı bildirimde görünür.')), subject) : null,
-        el('label', { class: 'field' }, el('span', {}, 'Ekranda kalma süresi'), seconds),
-        el('div', { class: 'row' }, test),
-        el('p', { class: 'hint' }, OS === 'darwin'
-          ? "Yeni posta, Outlook'un Dock simgesindeki okunmamış sayısından anlaşılır; Outlook ayarlarında Dock simgesi rozeti açık olmalı. macOS'te konu okunamaz: yeni Outlook başka uygulamalara posta bilgisi vermiyor."
-          : 'Klasik Outlook açıkken çalışır. Yeni Outlook başka uygulamalara posta bilgisi vermiyor.')));
-    updateBox.after(box);
+    const box = exRow('mailPanel', 'mail', 'Outlook bildirimi', '',
+      el('label', { class: 'sw' }, el('span', {}, 'Yeni postada cihazda bildirim', el('small', {}, 'Basınca Outlook açılır; çevirince kapanır.')), on),
+      OS === 'win32' ? el('label', { class: 'sw' }, el('span', {}, 'Konuyu göster'), subject) : null,
+      el('label', { class: 'field' }, el('span', {}, 'Ekranda kalma süresi'), seconds),
+      el('div', { class: 'row' }, test),
+      el('p', { class: 'hint' }, OS === 'darwin' ? 'Outlook ayarlarında Dock simgesi rozeti açık olmalı; macOS\'te konu okunamaz.' : 'Yalnız klasik Outlook açıkken çalışır.'));
+    const status = box.querySelector('.now');
+    extras.append(box);
     const renderMail = () => {
       const s = mail.settings, st = mail.state || {};
       on.checked = s.enabled; subject.checked = s.subject; subject.disabled = !s.enabled; seconds.value = String(s.seconds); seconds.disabled = !s.enabled;
@@ -444,7 +459,7 @@
   pollLocation(); setInterval(pollLocation, 5000);
 
   /* ---- cached widget groups (firmware 1.4.0+), full snapshot after reconnect ---- */
-  const statsRates = { cpu: 1000, gpu: 1000, net: 1000, fps: 1000, ram: 2000, time: 60000, weather: 900000, fx: 1800000 };
+  const statsRates = { cpu: 1000, gpu: 1000, net: 1000, fps: 1000, ram: 2000, game: 5000, time: 60000, weather: 900000, fx: 1800000 };
   let statsPolling = false, statsPort = null, statsWriter = null;
   let statsSent = {}, statsSlow = {};
   async function pollStats(full = false) {
@@ -453,14 +468,15 @@
     statsPolling = true;
     const link = writer, connectedPort = port;
     try {
-      const snapshot = await deck.stats({ weather: cfg.home?.weather || null });
+      const snapshot = await deck.stats({ weather: cfg.home?.weather || null, games: window.deckGameLists?.() });
+      window.onGameInfo?.(snapshot.game, snapshot.gameInfo);
       window.onFpsInfo?.(snapshot.fpsInfo, snapshot.fps);
       if (writer !== link || port !== connectedPort || busy || !deviceInfo?.fw || !verGE(deviceInfo.fw, '1.4.0')) return;
       if (statsPort !== port || statsWriter !== writer) { full = true; statsSent = {}; statsSlow = {}; statsPort = port; statsWriter = writer; }
       const now = Date.now(), groups = {};
       for (const [group, rate] of Object.entries(statsRates)) {
         if (!snapshot[group]) continue;
-        const slow = group === 'weather' || group === 'fx', value = slow ? JSON.stringify(snapshot[group]) : '';
+        const slow = ['weather', 'fx', 'game'].includes(group), value = slow ? JSON.stringify(snapshot[group]) : '';
         // First successful slow response / a newly chosen city should appear immediately.
         if (full || !statsSent[group] || now - statsSent[group] >= rate || (slow && statsSlow[group] !== value)) {
           groups[group] = snapshot[group]; statsSent[group] = now; if (slow) statsSlow[group] = value;
@@ -503,15 +519,15 @@
     }
     return run;
   }
-  // Media: 0.5 s playing, 1 s paused; other pages 2 s, unknown 1 s. Bluetooth: at most 1/s.
+  // Media: 0.5 s playing, 1 s paused; other pages 2 s, unknown 1 s. Bluetooth the same (2026-12-26: a message takes ~60 ms).
   function mediaCadence() {
-    const ms = deckPage === 'media' ? (hostDemo.media.playing ? 500 : 1000) : deckPage ? 2000 : 1000;
-    return port?.isBle ? Math.max(ms, 1000) : ms;
+    const ms = deckPage === 'media' || deckPage === 'quick' ? (hostDemo.media.playing ? 500 : 1000) : deckPage ? 2000 : 1000;
+    return ms;
   }
-  const sysCadence = () => deckPage === 'system' || deckPage === 'media' ? 1000 : 2000;
+  const sysCadence = () => ['system', 'media', 'quick'].includes(deckPage) ? 1000 : 2000;
   const controlBusy = () => controlling > 0 && performance.now() - controlAt < 3000;
   async function pollMedia() {
-    if (!hostReady() || !pagesOn().media || controlBusy()) return;
+    if (!hostReady() || !(pagesOn().media || deckPage === 'quick') || controlBusy()) return;
     const link = writer, revision = mediaRevision, generation = artGeneration, started = performance.now();
     const st = await deck.hostState({ target: mediaTarget, launch: cfg.pages?.media?.launch, media: true, sys: false });
     // A button press or reconnect makes this answer stale.
@@ -528,7 +544,7 @@
     if (artBusy) return;
     artBusy = true;
     try {
-      while (hostReady() && pagesOn().media && wantArtKey !== lastArtKey) {
+      while (hostReady() && (pagesOn().media || deckPage === 'quick') && wantArtKey !== lastArtKey) {
         const key = wantArtKey, link = writer, generation = artGeneration;
         if (!key) { if (await sendRaw({ cmd: 'media_art', key: '' })) lastArtKey = ''; else break; continue; }
         const art = await deck.mediaArt(key, 4000);
@@ -546,17 +562,18 @@
     } catch (e) { console.error('Kapak', e); } finally { artBusy = false; }
   }
   async function pollSys() {
-    if (!hostReady() || !pagesOn().sys) return;
+    if (!hostReady() || !(pagesOn().sys || deckPage === 'quick')) return;
     const link = writer;
     const st = await deck.hostState({ target: mediaTarget, media: false, sys: true });
     if (writer !== link || !hostReady() || !st?.sys) return;
     if (st.sys.vol != null) Object.assign(hostDemo.sys, { vol: st.sys.vol, mute: !!st.sys.mute, bright: st.sys.bright ?? hostDemo.sys.bright, micMute: st.sys.micMute ?? null });
     await sendRaw({ cmd: 'sys', vol: st.sys.vol, mute: !!st.sys.mute, bright: st.sys.bright, micMute: st.sys.micMute ?? null });
   }
+  deck.onPageVisible?.(v => window.onPageVisible?.(v));
   window.onDeckSelect = id => {
     const was = deckPage; deckPage = String(id || '');
-    if (deckPage !== was && (deckPage === 'media' || was === 'media')) runMedia();
-    if (deckPage === 'system' && was !== 'system') runSys();
+    if (deckPage !== was && (['media', 'quick'].includes(deckPage) || was === 'media')) runMedia();
+    if (['system', 'quick'].includes(deckPage) && was !== deckPage) runSys();
   };
   window.onDeckMedia = async m => {
     if (m.player) { mediaTarget = m.player; pageState.player = m.player; }
@@ -567,7 +584,11 @@
       const r = await deck.mediaControl(m.action, mediaTarget, { launch: cfg.pages.media.launch });
       if (!r || !r.ok) log('er', '  medya: ' + (r && r.error || 'hata'));
     } catch (e) { log('er', '  medya: ' + e.message); }
-    finally { controlling--; mediaRevision++; runMedia(); }
+    finally {
+      controlling--; mediaRevision++; runMedia();
+      // the player publishes the new song a moment after the button: look again soon instead of at the next round
+      if (['next', 'prev'].includes(m.action)) for (const ms of [250, 600]) setTimeout(runMedia, ms);
+    }
   };
   // volume / brightness changes arrive every ~60 ms while the knob turns: keep only the newest, one call at a time
   let sysPending = null, sysBusy = false;

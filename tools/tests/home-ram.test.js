@@ -35,7 +35,7 @@ test('firmware: 2 x 2 narrow cards, watts under CPU / GPU, RAM parsed, animation
   assert.match(home, /drawAnim\(2, HOME_ANIM_Y, 128, 128, millis\(\)\);/);
   assert.ok(!/quickA|quickB|miniIcon/.test(home), 'the A / B rows are gone');
   assert.match(ui, /if \(w < 120\) \{ drawNarrowCard\(wdg, x, y, w, h\); return; \}/);
-  assert.match(ui, /text\(String\(\(int\)roundf\(p\.power\)\) \+ " W", x \+ 8, sy, FSB12, SC_TEXT\);/);
+  assert.match(ui, /text\(String\(\(int\)roundf\(p\.power\)\) \+ " W", x \+ 8, sy, FB14, SC_TEXT\);/);
   assert.match(stats, /st\.ram\.used = num\(o\["used"\]\); st\.ram\.total = num\(o\["total"\]\);/);
   assert.match(store, /uint8_t cards\[4\] = \{ W_CPU, W_GPU, W_FPS, W_RAM \}, ccount = 4;/);
 });

@@ -63,6 +63,10 @@ function createWindow() {
   win.removeMenu?.();
   setupBluetooth(win.webContents);
   win.loadFile(path.join(__dirname, 'index.html'));
+  // the hidden page keeps the deck connected but must not redraw its preview 60 times a second
+  const tellVisible = () => { if (!win.isDestroyed()) win.webContents.send('page-visible', win.isVisible() && !win.isMinimized()); };
+  for (const e of ['show', 'hide', 'minimize', 'restore']) win.on(e, tellVisible);
+  win.webContents.on('did-finish-load', tellVisible);
   win.on('page-title-updated', e => e.preventDefault());   // keep the status in the title bar / taskbar
   win.once('ready-to-show', () => {
     if (!startHidden || updatedAtStart) showWindow();
@@ -269,9 +273,9 @@ function setupSerial() {
   ses.setPermissionRequestHandler((wc, perm, callback, details) => callback(perm === 'geolocation' ? ownPage(wc, details?.requestingUrl || wc?.getURL()) : allowed.includes(perm)));
   ses.setDevicePermissionHandler(d => d.deviceType === 'serial' || d.deviceType === 'bluetooth');
   // ask the page to (re)connect every few seconds; userGesture=true satisfies requestPort()
-  setInterval(() => {
-    if (win && !win.isDestroyed()) win.webContents.executeJavaScript('window.__deckAutoConnect && window.__deckAutoConnect()', true).catch(() => {});
-  }, 3000);
+  const autoConnect = () => { if (win && !win.isDestroyed()) win.webContents.executeJavaScript('window.__deckAutoConnect && window.__deckAutoConnect()', true).catch(() => {}); };
+  setInterval(autoConnect, 3000);
+  ipcMain.on('connect-now', autoConnect);                    // the cable was plugged in / pulled out
 }
 
 /* ---------------- launching ---------------- */

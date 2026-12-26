@@ -12,7 +12,7 @@ const apps = [{ id: 'spotify', name: 'Spotify', launch: { method: 'run', value: 
 
 test('older configs become key lists: A / B, knob = home press app, power = screen, reset = restart', () => {
   const k = context.keysFrom({ apps, quick: { a: 'spotify', b: '__wake' }, home: { pressApp: 'discord' } }, ['spotify', 'discord']);
-  assert.deepEqual(JSON.parse(JSON.stringify(k)), { a: ['spotify'], b: ['__wake'], knob: ['discord'], pwr: ['__screen'], pwrOn: [], rst: ['__restart'], aHold: [], bHold: [], knobHold: [], pwrHold: ['__off'], rstHold: ['__restart'] });
+  assert.deepEqual(JSON.parse(JSON.stringify(k)), { a: ['spotify'], b: ['__wake'], knob: ['discord'], pwr: ['__screen'], pwrOn: [], rst: ['__restart'], aHold: [], bHold: [], knobHold: [], pwrHold: ['__off'], rstHold: ['__restart'], knobDbl: ['__quick'], aDbl: [], bDbl: [], aTurn: ['__tvol'], bTurn: ['__tbright'], knobTurn: ['__ttrack'], knobTpl: ['__game'] });
 });
 test('lists drop unknown ids and duplicates, keep at most 4; the power-on list cannot turn the device off', () => {
   const k = context.keysFrom({ keys: { a: ['spotify', 'gone', 'spotify', '__mic', '__mute', '__wake', '__screen'], pwrOn: ['__wake', '__off', '__restart'] } }, ['spotify']);
@@ -37,7 +37,7 @@ test('a key difference is one Turkish line; old and new configs with the same me
 test('firmware: lists per key, run in order, off / restart last; power-on list runs once, wake waits for Wi-Fi', () => {
   const store = fs.readFileSync(path.join(root, 'firmware/VolkanDeck/Store.h'), 'utf8');
   const ino = fs.readFileSync(path.join(root, 'firmware/VolkanDeck/VolkanDeck.ino'), 'utf8');
-  assert.match(store, /static const char\* KEY_NAMES\[KEY_ROWS\] = \{ "a", "b", "knob", "pwr", "pwrOn", "rst", "aHold", "bHold", "knobHold", "pwrHold", "rstHold" \};/);
+  assert.match(store, /static const char\* KEY_NAMES\[KEY_ROWS\] = \{ "a", "b", "knob", "pwr", "pwrOn", "rst", "aHold", "bHold", "knobHold", "pwrHold", "rstHold", "knobDbl", "aDbl", "bDbl", "aTurn", "bTurn", "knobTurn", "knobTpl" \};/);
   assert.match(ino, /case K_HOME: runKey\(KEY_KNOB\);/);
   const run = ino.slice(ino.indexOf('static void runKey('), ino.indexOf('static bool keyHas('));
   assert.ok(run.indexOf('quickAct(id)') < run.indexOf('if (off) { ecoExit(); goSleep(); }'));
@@ -56,4 +56,13 @@ test('long press (1.18.1): old 1.18.0 keys keep the fixed holds; a hold differen
   const a = { device: {}, home: {}, apps, keys: { pwrHold: ['__screen'] } }, b = { device: {}, home: {}, apps, keys: {} };
   const d = JSON.parse(JSON.stringify(context.configDiff(a, b)));
   assert.equal(d.length, 1); assert.equal(d[0].label, 'Tuşlar · Güç tuşu · uzun bas');
+});
+
+test('hold + turn (1.20.0) takes one turn action, the other lists never take one; the first settings are complete', () => {
+  const k = context.keysFrom({ keys: { aTurn: ['__mic', '__tzoom', '__tvol'], bTurn: [], a: ['__tvol', '__game', '__lock'] } }, []);
+  assert.deepEqual([...k.aTurn], ['__tzoom']); assert.deepEqual([...k.bTurn], [], 'can be emptied'); assert.deepEqual([...k.a], ['__game', '__lock']);
+  assert.match(source, /keys:keysFrom\(\{keys:\{a:\["__mic"\]/);
+  const ui = fs.readFileSync(path.join(root, 'firmware/VolkanDeck/Ui.h'), 'utf8'), ino = fs.readFileSync(path.join(root, 'firmware/VolkanDeck/VolkanDeck.ino'), 'utf8');
+  for (const id of ['__play', '__next', '__prev', '__player', '__game', '__host', '__lock', '__shot', '__clip', '__desk']) { assert.ok(source.includes('"' + id + '"')); assert.ok(ui.includes('id == "' + id + '"'), id); }
+  for (const id of ['__tvol', '__ttrack', '__tdeck', '__tseek', '__tscroll']) assert.ok(ino.includes('id == "' + id + '"'), id);
 });

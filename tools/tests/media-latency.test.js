@@ -59,3 +59,18 @@ test('wait is bounded even if fetching hangs', async () => {
   const a = art(never), key = a.request(candidate), t = performance.now();
   assert.equal(await a.wait(key, 50), null); assert.ok(performance.now() - t < 300);
 });
+
+test('Windows (2026-12-26): a late thumbnail is asked again, then the catalogue follows in the same run', async () => {
+  const make = (answers, urls = []) => { let n = 0; return { urls, n: () => n, a: create({ platform: 'win32', run: () => {}, ps: async () => ({ ok: true, r: answers[n++] || null }),
+    fetchData: async (url, json) => { urls.push(url); return json ? { results: [{ artworkUrl100: 'https://x/100x100.jpg' }] } : Buffer.from('i'); }, decode: b => b.toString() }) }; };
+  const late = make([null, Buffer.from('w').toString('base64')]), k = late.a.request(candidate);
+  assert.equal((await late.a.wait(k, 2000)).data, 'w'); assert.deepEqual(late.urls, []);
+  const none = make([]), t = performance.now(), k2 = none.a.request(candidate);
+  assert.equal((await none.a.wait(k2, 3000)).data, 'i'); assert.equal(none.n(), 4); assert.ok(performance.now() - t < 1500);
+  const tab = make([]), k3 = tab.a.request({ ...candidate, player: 'ytmusic' });
+  assert.equal(await tab.a.wait(k3, 3000), null); assert.deepEqual(tab.urls, [], 'no guess for a browser tab');
+});
+test('Windows helper reads the thumbnail through the .NET stream adapter', () => {
+  const ps1 = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../app/win-helper.ps1'), 'utf8');
+  assert.match(ps1, /AsStreamForRead/); assert.doesNotMatch(ps1, /\$stream\.GetInputStreamAt\(/);
+});

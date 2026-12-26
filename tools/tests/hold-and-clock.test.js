@@ -8,22 +8,18 @@ const read = f => fs.readFileSync(path.join(root, f), 'utf8');
 
 test('holding the knob goes home from every screen and closes open modes', () => {
   const ino = read('firmware/VolkanDeck/VolkanDeck.ino');
-  const hold = ino.slice(ino.indexOf('} else if (e == 2) {'), ino.indexOf('if (pressPendingAt && now - pressPendingAt >= 330)'));
-  assert.match(hold, /adjust = 0; connEdit = false; connConfirmAt = 0; menuPick = false;/);
-  assert.match(hold, /if \(sel != 0\) selectIndex\(0\);/);
+  const hold = ino.slice(ino.indexOf('} else if (e == 2) {'), ino.indexOf('if (pressPendingAt && now - pressPendingAt >= DBL_MS)'));
+  assert.match(hold, /adjust = 0; connEdit = false; connConfirmAt = 0;/);
+  assert.match(hold, /selectIndex\(homeIndex\(\)\);/);
   assert.ok(!/K_MEDIA|K_SYS|K_CONN|K_MENU/.test(hold), 'no screen keeps its own long press');
 });
 
-test('Medya / Ses ve parlaklık (1.13.4): the knob works inside the page at once; A hold mutes; B hold is a press', () => {
+test('Medya / Ses ve parlaklık (1.20.0): turning goes on to the next screen, inside the page only after a press; A hold mutes; B hold is a press', () => {
   const ino = read('firmware/VolkanDeck/VolkanDeck.ino');
-  assert.match(ino, /int a = bA\.poll\(600\);\n  if \(a == 2 && curKind\(\) == K_MEDIA && !wakeUp\(\)\) \{ evtInput\("a_hold"\); toggleMute\(\);/);
-  assert.ok(!/b_hold"\); (?!runKey\(KEY_B_HOLD\))/.test(ino), 'no volume mode on B hold any more (only the own long-press list, 1.18.1)');
-  assert.match(ino, /else if \(\(a == 1 \|\| a == 2\) && !wakeUp\(\)\)/);
-  assert.match(ino, /else if \(\(b == 1 \|\| b == 2\) && !wakeUp\(\)\)/);
+  assert.match(ino, /mute = isA && !S\.keyN\[hold\] && \(panelOn \|\| curKind\(\) == K_MEDIA\)/, 'A hold mutes unless it has its own list');
   const enc = ino.slice(ino.indexOf('uint8_t k = curKind();', ino.indexOf('static void handleInput()')), ino.indexOf('evtInput(steps > 0 ? "cw" : "ccw");'));
-  assert.match(enc, /if \(k == K_MEDIA\) \{ adjust = 1; levelStep\(true, steps\); \}/);
-  assert.match(enc, /else if \(k == K_SYS\) \{ if \(!adjust\) adjust = 1; levelStep\(adjust == 1, steps\); \}/);
-  assert.ok(enc.indexOf('k == K_MEDIA') < enc.indexOf('selectIndex('), 'the page handles the knob before the wheel moves');
+  assert.ok(!/K_MEDIA/.test(enc));
+  assert.match(enc, /if \(k == K_SYS && adjust\) levelStep\(adjust == 1, steps\);/);
 });
 
 test('Wi-Fi (1.13.0): chosen only in the app, kept across restarts, password never echoed; the clock still works without it', () => {
@@ -71,19 +67,18 @@ test('home status row (1.13.1): Bluetooth and Wi-Fi icons differ when connected 
   assert.match(draw, /if \(b == 0\) pxSlash/, 'Bluetooth off is crossed out');
   assert.match(draw, /if \(w == 0\) gSlash/, 'Wi-Fi off is crossed out');
   assert.match(draw, /if \(w == 2\) gSlash\(wx, 7, SC_RED\)/, 'Wi-Fi failure is crossed out in red');
-  assert.match(ui, /if \(x0 > 2\) drawLinkIcons\(/, 'only the home status row (x0 = 134) draws the icons');
+  assert.match(ui, /if \(home\) drawLinkIcons\(/, 'only the home status row draws the icons');
   assert.ok(!/text\(link,/.test(ui), 'the link is a symbol, not "usb" / "ble" text (1.13.2)');
   assert.match(ui, /pxUsb\(264, 7, usb \? SC_TEXT : SC_DIM\)/);
   assert.match(ui, /static const uint16_t BM_BT\[13\]/, 'status-row symbols are pixel bitmaps (1.13.4)');
   assert.match(ino, /uint8_t ic = btIconState\(\) \| wifiIconState\(\) << 2; if \(ic != lastIcons\)/);
 });
 
-test('Bağlantılar (1.13.5): the knob moves the row cursor at once and never leaves the page', () => {
+test('Bağlantılar (1.20.0): the knob moves the row cursor only after a press', () => {
   const ino = read('firmware/VolkanDeck/VolkanDeck.ino');
   const enc = ino.slice(ino.indexOf('uint8_t k = curKind();', ino.indexOf('static void handleInput()')), ino.indexOf('evtInput(steps > 0 ? "cw" : "ccw");'));
-  assert.match(enc, /else if \(k == K_CONN\) \{/);
-  assert.match(enc, /if \(!connEdit\) \{ connEdit = true; connCur = connActiveRow\(rows\); \}/);
-  assert.ok(enc.indexOf('k == K_CONN') < enc.indexOf('subPage && steps < 0'), 'turning left on Bağlantılar does not go back to the menu');
+  assert.match(enc, /else if \(k == K_CONN && connEdit\) \{/);
+  assert.match(ino, /if \(!connEdit\) \{ auto rows = connRows\(\); connEdit = true; connCur = connActiveRow\(rows\);/);
 });
 
 test('wake (1.13.7): a key or the knob wakes a dimmed / dark screen and acts at once', () => {

@@ -42,3 +42,11 @@ test('main: restart only on Windows, not while focused, 3 min apart, 6 an hour, 
   assert.match(h, /app\.relaunch\(/); assert.match(h, /quitting = true; app\.quit\(\);/);
   assert.match(main, /ProviderName='BTHUSB'; Id=3; StartTime=\(Get-Date\)\.AddMinutes\(-15\)/);
 });
+
+test('companion (2026-12-26): a dropped Bluetooth link is taken up again at once, before the USB look and the pairing question', () => {
+  const loop = comp.slice(comp.indexOf('window.__deckAutoConnect = async'));
+  const quick = loop.indexOf('if (quick) {'), usb = loop.indexOf('await usbDeck()'), auto = loop.indexOf('if (!port) await connect(true);'), ask = loop.indexOf('deck.blePaired');
+  assert.ok(quick > 0 && quick < usb && usb < auto && auto < ask);
+  assert.match(loop.slice(quick, usb), /await connect\(true, true\)[\s\S]*await bleWedgeCheck\(\);/);
+  assert.match(main, /ipcMain\.on\('connect-now', autoConnect\)/); assert.match(pre, /connectNow:/);
+});

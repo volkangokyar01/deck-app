@@ -121,8 +121,8 @@ static void evtInput(const char* ctl) { if (!hostListening()) return; JsonDocume
 static void evtSelect() {
   if (!hostListening() || items.empty()) return;
   JsonDocument d; d["evt"] = "select";
-  // a page opened inside the menu reports its own id (the desktop app feeds media / system pages faster)
-  d["app"] = items[sel].kind == K_MENU && subPage ? (subPage == K_MEDIA ? "media" : subPage == K_SYS ? "system" : "connections") : itemId(items[sel]);
+  // a page opened over the list reports its own id (the desktop app feeds media / system pages faster)
+  d["app"] = panelOn ? String("quick") : subPage ? String(subPage == K_MEDIA ? "media" : subPage == K_SYS ? "system" : "connections") : itemId(items[sel]);
   sendJson(d);
 }
 static void evtStatus() {
@@ -315,7 +315,11 @@ static void handleLine(char* buf, size_t len) {
     if (!companionOn()) companionNew = true;
     companionMediaLaunch = doc["mediaLaunch"] | false;
     companionAt = millis();
-    if (replySrc == SRC_BLE) { companionBleAt = companionAt; bleHostConn = replyConn; } else companionUsbAt = companionAt;
+    if (replySrc == SRC_BLE) {
+      companionBleAt = companionAt; bleHostConn = replyConn;
+      // 1.20.2: the app's first message ("ack") asks the computer for a 7.5-15 ms link; the computer decides
+      if (doc["ack"] | false) bleServer->updateConnParams(replyConn, 6, 12, 0, 400);
+    } else companionUsbAt = companionAt;
     const char* os = doc["os"] | "";
     if (*os) S.hostMac = !strcmp(os, "mac");
     if (replySrc == SRC_BLE && doc["host"].is<const char*>()) btNameFromConn(replyConn, doc["host"]);

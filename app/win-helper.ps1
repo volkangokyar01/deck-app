@@ -141,6 +141,7 @@ try {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   $script:asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+  $script:asRead = ([System.IO.WindowsRuntimeStreamExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsStreamForRead' -and $_.GetParameters().Count -eq 1 })[0]
   $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
   $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
   $mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
@@ -190,15 +191,15 @@ function Get-Art([string]$app, [string]$title, [string]$artist) {
     $p = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
     if (-not $p.Thumbnail -or [string]$p.Title -cne $title -or [string]$p.Artist -cne $artist) { return $null }
     $null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
-    $null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime]
     $stream = Await ($p.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-    if (-not $stream -or $stream.Size -eq 0 -or $stream.Size -gt 8MB) { return $null }
-    $reader = [Windows.Storage.Streams.DataReader]::new($stream.GetInputStreamAt(0))
-    $n = Await ($reader.LoadAsync([uint32]$stream.Size)) ([uint32])
-    if ($n -ne $stream.Size) { return $null }
-    $bytes = New-Object byte[] ([int]$n)
-    $reader.ReadBytes($bytes)
-    return [Convert]::ToBase64String($bytes)
+    if (-not $stream) { return $null }
+    # 2026-12-26: PowerShell sees the WinRT stream as a bare COM object (no Size, no GetInputStreamAt), so every read
+    # failed and the cover always came late from the internet. .NET's own adapter reads it.
+    $reader = $script:asRead.Invoke($null, @($stream))
+    $mem = New-Object System.IO.MemoryStream; $buf = New-Object byte[] 65536
+    while (($n = $reader.Read($buf, 0, $buf.Length)) -gt 0) { $mem.Write($buf, 0, $n); if ($mem.Length -gt 8MB) { return $null } }
+    if ($mem.Length -eq 0) { return $null }
+    return [Convert]::ToBase64String($mem.ToArray())
   } catch { return $null }
   finally {
     if ($reader) { try { $reader.Dispose() } catch {} }

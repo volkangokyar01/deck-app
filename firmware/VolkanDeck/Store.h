@@ -28,7 +28,7 @@ struct App {
 };
 
 // 1.18.0: Settings::keys rows; 1.18.1 adds the long-press lists (…_HOLD)
-enum : uint8_t { KEY_A = 0, KEY_B, KEY_KNOB, KEY_PWR, KEY_PWRON, KEY_RST, KEY_A_HOLD, KEY_B_HOLD, KEY_KNOB_HOLD, KEY_PWR_HOLD, KEY_RST_HOLD, KEY_ROWS };
+enum : uint8_t { KEY_A = 0, KEY_B, KEY_KNOB, KEY_PWR, KEY_PWRON, KEY_RST, KEY_A_HOLD, KEY_B_HOLD, KEY_KNOB_HOLD, KEY_PWR_HOLD, KEY_RST_HOLD, KEY_KNOB_DBL, KEY_A_DBL, KEY_B_DBL, KEY_A_TURN, KEY_B_TURN, KEY_KNOB_TURN, KEY_KNOB_TPL, KEY_ROWS };   // KEY_KNOB_DBL 1.20.0: double press of the knob
 static const size_t MAX_APPS = 20;   // 1.18.3 (was 16); icons ~8 KB each in LittleFS, config ~0.3 KB each
 struct Settings {
   String name = "Game Deck";
@@ -46,6 +46,7 @@ struct Settings {
   bool kbFallback = false;   // type Win+R / Start / Spotlight when the desktop app is not running (off by default)      // keyboard fallback style: Windows (Win+R / Start) or macOS (Spotlight)
   // home
   bool homeOn = true;
+  bool homeClock = true, gameCards = true;   // 1.20.0: big clock + picture; while a game runs the four cards take over
   uint8_t cards[4] = { W_CPU, W_GPU, W_FPS, W_RAM }, ccount = 4;   // 1.19.0: four slots, 2 x 2 right of the animation
   String cpuLabel, gpuLabel;              // "" = name from stats
   String wxCity;                          // home.weather.city: label until the app sends weather
@@ -60,9 +61,10 @@ struct Settings {
   std::vector<App> apps;
   String quickA, quickB;                  // first action of A / B (shown on the home screen)
   // 1.18.0: every key runs a list of up to 4 actions (app ids, "__media", "__mic", "__wake", "__screen" …)
-  String keys[KEY_ROWS][4] = { {}, {}, {}, { "__screen" }, {}, { "__restart" }, {}, {}, {}, { "__off" }, { "__restart" } };
-  uint8_t keyN[KEY_ROWS] = { 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1 };
+  String keys[KEY_ROWS][4] = { {}, {}, {}, { "__screen" }, {}, { "__restart" }, {}, {}, {}, { "__off" }, { "__restart" }, { "__quick" }, {}, {}, { "__tvol" }, { "__tbright" }, { "__ttrack" } };   // _TURN: hold the key and turn, one action
+  uint8_t keyN[KEY_ROWS] = { 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1 };
   // extra pages in the knob list
+  std::vector<String> wheel;   // 1.20.0: order after home, "__media" … and app ids; what is in the list is mediaOn … / App::inWheel
   bool mediaOn = true, mediaStay = true, sysOn = true, connOn = true;
   bool widgetsOn = true;                                           // widgets page: 1–4 cards
   uint8_t wcards[4] = { W_CPU, W_GPU, W_CLOCK, W_WEATHER }, wcount = 4;
@@ -223,6 +225,7 @@ static void applyConfig(JsonObjectConst c) {
 
   JsonObjectConst h = c["home"];
   N.homeOn = h["enabled"] | true;
+  N.homeClock = strcmp(h["layout"] | "clock", "cards") != 0; N.gameCards = h["gameCards"] | true;
   N.cpuLabel = (const char*)(h["cpuLabel"] | ""); N.gpuLabel = (const char*)(h["gpuLabel"] | "");
   N.cpuWarn = h["cpuWarn"] | 85; N.cpuCrit = h["cpuCrit"] | 95; N.gpuWarn = h["gpuWarn"] | 80; N.gpuCrit = h["gpuCrit"] | 87;
   N.showLoad = h["showLoad"] | true; N.returnAfter = h["returnAfter"] | 60;
@@ -255,12 +258,12 @@ static void applyConfig(JsonObjectConst c) {
   N.quickA = (const char*)(c["quick"]["a"] | ""); N.quickB = (const char*)(c["quick"]["b"] | "");
   // 1.18.0: "keys" {a, b, knob, pwr, pwrOn, rst}: lists of actions. Older configs: A / B, knob press = pressApp,
   // power = screen off / on, reset = restart.
-  static const char* KEY_NAMES[KEY_ROWS] = { "a", "b", "knob", "pwr", "pwrOn", "rst", "aHold", "bHold", "knobHold", "pwrHold", "rstHold" };
+  static const char* KEY_NAMES[KEY_ROWS] = { "a", "b", "knob", "pwr", "pwrOn", "rst", "aHold", "bHold", "knobHold", "pwrHold", "rstHold", "knobDbl", "aDbl", "bDbl", "aTurn", "bTurn", "knobTurn", "knobTpl" };
   JsonObjectConst ks = c["keys"];
   for (int k = 0; k < KEY_ROWS; k++) {
     N.keyN[k] = 0;
     if (ks.isNull() || ks[KEY_NAMES[k]].isNull()) {          // missing list: the old behaviour
-      const String& v = k == KEY_A ? N.quickA : k == KEY_B ? N.quickB : k == KEY_KNOB ? N.pressApp : String(k == KEY_PWR ? "__screen" : k == KEY_RST || k == KEY_RST_HOLD ? "__restart" : k == KEY_PWR_HOLD ? "__off" : "");
+      const String& v = k == KEY_A ? N.quickA : k == KEY_B ? N.quickB : k == KEY_KNOB ? N.pressApp : String(k == KEY_PWR ? "__screen" : k == KEY_RST || k == KEY_RST_HOLD ? "__restart" : k == KEY_PWR_HOLD ? "__off" : k == KEY_KNOB_DBL ? "__quick" : k == KEY_A_TURN ? "__tvol" : k == KEY_B_TURN ? "__tbright" : k == KEY_KNOB_TURN ? "__ttrack" : k == KEY_KNOB_TPL ? "__game" : "");
       if (v.length()) N.keys[k][N.keyN[k]++] = v;
       continue;
     }
@@ -283,6 +286,7 @@ static void applyConfig(JsonObjectConst c) {
   }
   N.mediaOn = pg["media"]["enabled"] | true; N.sysOn = pg["system"]["enabled"] | true;
   N.connOn = pg["connections"]["enabled"] | true;
+  for (JsonVariantConst v : c["wheel"].as<JsonArrayConst>()) { const char* id = v | ""; if (*id && N.wheel.size() < MAX_APPS + 5) N.wheel.push_back(id); }
   N.mediaPlayer = (const char*)(pg["media"]["player"] | "auto");
   N.mediaStay = pg["media"]["stay"] | true;
   N.mediaLaunch = (const char*)(pg["media"]["launch"] | "none");
@@ -348,6 +352,16 @@ static void unloadAnim(Anim& A) {
   A.frames = 0; A.stream = false; A.cur = -1; A.total = 0; A.data = 12;
 }
 
+// 1.20.1: the dark theme is pure black, so the near-black background of a dark GIF (up to about #17171A) becomes black too
+static void animBlack(uint16_t* p, size_t n) {
+  for (; n--; p++) if ((*p >> 11) <= 2 && ((*p >> 5) & 63) <= 5 && (*p & 31) <= 3) *p = 0;
+}
+// 1.20.4: the light theme is pure white; the near-white background of a light GIF, and the cream (#ECE8E0) older versions put
+// around it, become white too
+static void animWhite(uint16_t* p, size_t n) {
+  for (; n--; p++) if (*p == ((29 << 11) | (58 << 5) | 28) || ((*p >> 11) >= 30 && ((*p >> 5) & 63) >= 60 && (*p & 31) >= 29)) *p = 0xFFFF;
+}
+static void animClean(const Anim& A, uint16_t* p, size_t n) { if (&A == &anim) animBlack(p, n); else animWhite(p, n); }
 static bool loadAnim(Anim& A) {
   unloadAnim(A);
   File f = LittleFS.open(A.path, "r");
@@ -365,7 +379,7 @@ static bool loadAnim(Anim& A) {
   }
   uint16_t* b = psramOk() ? (uint16_t*)ps_malloc(bytes) : nullptr;
   if (!b && bytes <= 96 * 1024) b = (uint16_t*)malloc(bytes);
-  if (b && f.read((uint8_t*)b, bytes) == bytes) { A.buf = b; f.close(); return true; }
+  if (b && f.read((uint8_t*)b, bytes) == bytes) { animClean(A, b, bytes / 2); A.buf = b; f.close(); return true; }
   if (b) free(b);
   // not enough RAM: keep the file open and read one frame at a time
   if (!A.frameBuf) A.frameBuf = (uint16_t*)malloc(ANIM_FRAME);
@@ -387,6 +401,7 @@ static const uint16_t* animFrame(Anim& A, int i) {
     if (i != A.cur) {
       A.file.seek(A.data + (size_t)i * ANIM_FRAME);
       if (A.file.read((uint8_t*)A.frameBuf, ANIM_FRAME) != ANIM_FRAME) return nullptr;
+      animClean(A, A.frameBuf, ANIM_FRAME / 2);
       A.cur = i;
     }
     return A.frameBuf;

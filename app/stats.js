@@ -151,10 +151,42 @@ function createFpsTracker(alive = pid => { try { process.kill(pid, 0); return tr
     return none;
   };
 }
+// Game mode (2026-12-26). A program is a game when the user said so, when it runs from a game library folder, or when it
+// fills the screen and presents frames without being a known browser / player / tool. On after 3 s in front, off when its
+// process ends or after 20 s behind other windows (a short Alt+Tab changes nothing).
+const NOT_GAMES = new Set(('chrome msedge firefox opera brave vivaldi arc iexplore discord slack teams ms-teams zoom skype whatsapp telegram spotify applemusic itunes vlc mpv mpc-hc mpc-hc64 potplayermini64 kodi plex netflix ' +
+  'obs64 obs32 code cursor devenv blender photoshop illustrator afterfx premiere resolve powerpnt winword excel outlook acrobat steam steamwebhelper epicgameslauncher riotclientservices riotclientux battle.net galaxyclient ' +
+  'eadesktop ubisoftconnect wallpaper32 wallpaper64 applicationframehost lockapp mstsc vmconnect claude nvidia overlay').split(' '));
+const GAME_DIRS = /\\(steamapps\\common|epic games|riot games|xboxgames|gog games|gog galaxy\\games|ea games|ubisoft game launcher\\games|rockstar games|battle\.net games)\\/i;
+const NOT_GAME_DIRS = /\\(epic games\\launcher|riot games\\riot client|rockstar games\\launcher|steamapps\\common\\(wallpaper_engine|soundpad|steamvr|blender|obs studio))\\/i;
+const exeName = p => String(p || '').split(/[\\/]/).pop().replace(/\.exe$/i, '');
+function isGame({ path: file, full, fps }, lists = {}) {
+  const name = exeName(file).toLowerCase(), has = l => Array.isArray(l) && l.some(x => String(x).toLowerCase() === name);
+  if (!name || has(lists.no)) return false;
+  if (has(lists.yes)) return true;
+  if (NOT_GAMES.has(name) || FPS_SKIP.has(name + '.exe') || NOT_GAME_DIRS.test(file)) return false;
+  return GAME_DIRS.test(file) || !!(full && fps >= 20);
+}
+function createGameTracker(alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } }) {
+  let game = null, app = '', seen = 0, candidate = null, since = 0;
+  return function update({ pid, path: file, full, fps }, lists, now = Date.now()) {
+    const yes = !!pid && isGame({ path: file, full, fps }, lists), name = exeName(file);
+    if (game && (!alive(game) || (game === pid && !yes))) { game = null; app = ''; }   // ended, or "Bu oyun değil"
+    if (yes) {
+      if (candidate !== pid) { candidate = pid; since = now; }
+      if (now - since >= 3000) { game = pid; app = name.slice(0, 24); }
+      if (game === pid) seen = now;
+    } else candidate = null;
+    if (game && now - seen >= 20000) { game = null; app = ''; }
+    return { on: !!game, app };
+  };
+}
 function createStats({ fetch, cacheDir, platform = process.platform, arch = process.arch, sensorFile, fpsFile } = {}) {
   const cache = { ram: null, cpu: { name: cpuName(os.cpus()[0]?.model), temp: null, load: null, power: null, clock: null }, gpu: gpuEmpty(), net: { down: null, up: null, ping: null }, fx: { usd: null, eur: null, usdChg: null, eurChg: null } };
   if (platform === 'win32') cache.fps = { fps: null, low: null, app: null };
-  let fgPid = 0, fgAt = 0, fpsData = null;
+  let fgPid = 0, fgAt = 0, fpsData = null, fgPath = '', fgFull = false, gameLists = {}, lastApp = '';
+  const gameTrack = createGameTracker();
+  if (platform === 'win32') cache.game = { on: false, app: '' };
   const fpsTrack = createFpsTracker();
   let running = false, previousCpu = null, previousNet = null, netAt = 0, netSeen = 0, sensorAt = 0, pingAt = 0;
   let weather = null, weatherKey = '', weatherGeneration = 0, weatherBusy = false, fxBusy = false, weatherAt = 0, fxAt = 0;
@@ -225,6 +257,14 @@ function createStats({ fetch, cacheDir, platform = process.platform, arch = proc
       try { const f = typeof fpsFile === 'function' ? fpsFile() : fpsFile; if (f) fpsData = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch (_) {}
       const data = fpsData;
       cache.fps = fpsTrack(data, fgPid);
+      {
+        const p = data && Array.isArray(data.procs) && Date.now() - data.epoch * 1000 < 4000 ? data.procs.find(x => Number(x.pid) === fgPid) : null;
+        const live = Date.now() - fgAt < 5000;
+        cache.game = gameTrack({ pid: live ? fgPid : 0, path: fgPath, full: fgFull, fps: p ? Number(p.fps) : 0 }, gameLists);
+        // the last program in front that is not the desktop or this app: the settings page offers it as "Bu bir oyun"
+        const n = exeName(fgPath); if (live && n && !FPS_SKIP.has(n.toLowerCase() + '.exe') && !['electron'].includes(n.toLowerCase())) lastApp = n;
+        cache.gameInfo = { front: lastApp };
+      }
       // diagnostics for the settings page (not sent to the deck): is the task writing, what presents, what is in front
       const age = data && Number.isFinite(data.epoch) ? Math.round(Date.now() / 1000 - data.epoch) : null;
       cache.fpsInfo = { file: !!data, age, fg: fgPid, fgSeen: fgAt > 0 && Date.now() - fgAt < 5000,
@@ -343,6 +383,7 @@ function createStats({ fetch, cacheDir, platform = process.platform, arch = proc
       geoPending = !!options.geolocation?.pending;
       geoCoordinates = geoPending ? null : options.geolocation; locationGeneration++; locationAt = 0;
     }
+    if (options && options.games && typeof options.games === 'object') gameLists = options.games;
     if (options && Object.hasOwn(options, 'weather')) configure(options.weather);
     cache.time = { epoch: Math.floor(Date.now() / 1000), tz: -new Date().getTimezoneOffset() * 60 };
     if (weatherAt && Date.now() - weatherAt > 7200000) cache.weather = { city: weather.city, temp: null, code: null, hi: null, lo: null, rain: null };
@@ -363,7 +404,7 @@ function createStats({ fetch, cacheDir, platform = process.platform, arch = proc
     if (platform === 'win32') {
       stream('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'win-stats.ps1'), '-ParentId', String(process.pid)], line => {
         const j = JSON.parse(line);
-        if (j && j.nics) { fgPid = Number(j.fg) || 0; fgAt = Date.now(); network(j.nics); } else network(j);   // older helper: counters only
+        if (j && j.nics) { fgPid = Number(j.fg) || 0; fgAt = Date.now(); fgPath = String(j.path || ''); fgFull = !!j.full; network(j.nics); } else network(j);   // older helper: counters only
         return true;
       });
       findNvidia().then(binary => {
@@ -383,4 +424,4 @@ function createStats({ fetch, cacheDir, platform = process.platform, arch = proc
   function stop() { running = false; locationGeneration++; for (const t of timers) clearInterval(t); timers.clear(); for (const c of children) c.kill(); children.clear(); for (const s of sockets) s.destroy(); sockets.clear(); }
   return { start, stop, setLive, get, refreshWeather, refreshFx, refreshLocation };
 }
-module.exports = { parseVmStat, ramFromOs, createStats, pickFps, createFpsTracker, RATES, parseNvidia, parseMacmon, parseNetstat, netDelta, cpuName, parseLocation, resolveLocation, parseReverseLocation, reverseLocation, resolveWeatherLocation };
+module.exports = { parseVmStat, ramFromOs, createStats, isGame, createGameTracker, pickFps, createFpsTracker, RATES, parseNvidia, parseMacmon, parseNetstat, netDelta, cpuName, parseLocation, resolveLocation, parseReverseLocation, reverseLocation, resolveWeatherLocation };

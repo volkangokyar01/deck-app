@@ -27,7 +27,7 @@ test('PresentMon is pinned in the app and checked again (hash + Intel signature)
   const fps = read('app/win-fps.ps1');
   assert.match(fps, /--no_track_gpu --no_track_input --no_track_display/);
   assert.match(fps, /'MsBetweenPresents' \{ \$iMs = \$i \}/);
-  assert.match(read('app/win-stats.ps1'), /@\{ nics = \$counters; fg = \$fg \}/);
+  assert.match(read('app/win-stats.ps1'), /@\{ nics = \$counters; fg = \$fg; full = \$full; path = \$fgPath \}/);
 });
 
 test('firmware and settings page know the fps card; it shows ping too', () => {

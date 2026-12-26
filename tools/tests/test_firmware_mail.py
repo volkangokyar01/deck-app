@@ -49,7 +49,7 @@ class FirmwareMailTest(unittest.TestCase):
         render = ui[ui.index('static void render(const char*'):ui.index('static void uiBegin()')]
         self.assertLess(render.index('if (mailActive()) {'), render.index('drawStatus('))
         self.assertIn('homeFrameShown = false;', render)
-        self.assertIn('if (items.empty() || mailActive()) return;', ui[ui.index('static void renderEcoClock()'):])
+        self.assertIn('if (items.empty() || mailActive() || panelOn) return;', ui[ui.index('static void renderEcoClock()'):])
 
     def test_note_takes_knob_and_buttons(self):
         ino = (FW / 'VolkanDeck.ino').read_text()

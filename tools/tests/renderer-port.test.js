@@ -84,6 +84,6 @@ test('cadence follows selection, playback and Bluetooth', async () => {
     assert.equal(s.ctx.h.mediaCadence(), 1000); s.p.push('{"evt":"select","app":"media"}'); await tick();
     assert.equal(s.ctx.h.mediaCadence(), 500); vm.runInContext('hostDemo.media.playing=false', s.ctx); assert.equal(s.ctx.h.mediaCadence(), 1000);
     s.p.push('{"evt":"select","app":"home"}'); await tick(); assert.equal(s.ctx.h.mediaCadence(), 2000);
-    s.p.isBle = true; vm.runInContext('hostDemo.media.playing=true', s.ctx); s.p.push('{"evt":"select","app":"media"}'); await tick(); assert.equal(s.ctx.h.mediaCadence(), 1000);
+    s.p.isBle = true; vm.runInContext('hostDemo.media.playing=true', s.ctx); s.p.push('{"evt":"select","app":"media"}'); await tick(); assert.equal(s.ctx.h.mediaCadence(), 500);
   } finally { await s.close(); }
 });
